@@ -16,7 +16,9 @@ queue API. The VO accepts an AVSampleBufferDisplayLayer via wid and can
 stamp samples against the host clock; inline subtitles use a sibling layer.
 Use the synchronous OSD path, with no subtitle-prefetch or shader helpers.
 Omit software Dolby Vision RPU injection and HDR10+ metadata forwarding.
-No build hunks from the origin patch are included.
+No build hunks from the origin patch are included. Take a buffer's colour
+space from its attachments: iOS SDKs before 26 have no
+CVImageBufferGetColorSpace.
 ---
 diff --git a/meson.build b/meson.build
 index b15f310..5490807 100644
@@ -76,10 +78,10 @@ index c90a55c..fc685be 100644
  #if HAVE_CACA
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
 new file mode 100644
-index 0000000..1ba99ec
+index 0000000..c975b8a
 --- /dev/null
 +++ b/video/out/vo_avfoundation.m
-@@ -0,0 +1,4291 @@
+@@ -0,0 +1,4310 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -1859,6 +1861,18 @@ index 0000000..1ba99ec
 +    }
 +}
 +
++// A buffer's colour space from its attachments, owned by the caller; NULL if
++// they name none.
++static CGColorSpaceRef copy_buffer_color_space(CVImageBufferRef buffer)
++{
++    CFDictionaryRef attachments = CVBufferCopyAttachments(buffer, kCVAttachmentMode_ShouldPropagate);
++    if (!attachments)
++        return NULL;
++    CGColorSpaceRef space = CVImageBufferCreateColorSpaceFromAttachments(attachments);
++    CFRelease(attachments);
++    return space;
++}
++
 +static void copy_pixel_buffer_metadata(CVPixelBufferRef src, CVPixelBufferRef dst,
 +                                       OSType dst_format)
 +{
@@ -3524,7 +3538,10 @@ index 0000000..1ba99ec
 +    copy_pixel_buffer_metadata(videoBuffer, outputBuffer, outputFormat);
 +
 +    @autoreleasepool {
-+        CGColorSpaceRef srcColorSpace = CVImageBufferGetColorSpace(videoBuffer);
++        // The buffer's own colour space, from its attachments:
++        // CVImageBufferGetColorSpace is macOS's alone.
++        CGColorSpaceRef bufferColorSpace = copy_buffer_color_space(videoBuffer);
++        CGColorSpaceRef srcColorSpace = bufferColorSpace;
 +        CGColorSpaceRef fallbackColorSpace = NULL;
 +        if (!srcColorSpace) {
 +            fallbackColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -3545,6 +3562,8 @@ index 0000000..1ba99ec
 +            CGColorSpaceRelease(fallbackColorSpace);
 +
 +        if (!videoImage) {
++            if (bufferColorSpace)
++                CGColorSpaceRelease(bufferColorSpace);
 +            CVPixelBufferRelease(outputBuffer);
 +            return NULL;
 +        }
@@ -3581,7 +3600,7 @@ index 0000000..1ba99ec
 +            }
 +        }
 +
-+        CGColorSpaceRef outputColorSpace = CVImageBufferGetColorSpace(videoBuffer);
++        CGColorSpaceRef outputColorSpace = bufferColorSpace;
 +        if (outputColorSpace) {
 +            [p->ciContext render:outputImage
 +                 toCVPixelBuffer:outputBuffer
@@ -3593,6 +3612,8 @@ index 0000000..1ba99ec
 +                          bounds:CGRectMake(0, 0, outW, outH)
 +                      colorSpace:nil];
 +        }
++        if (bufferColorSpace)
++            CGColorSpaceRelease(bufferColorSpace);
 +    }
 +
 +    return outputBuffer;

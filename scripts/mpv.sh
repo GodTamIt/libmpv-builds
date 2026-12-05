@@ -16,10 +16,16 @@ copy_mpv_source() {
 prepare_mpv() {
     local dest=$1 patch
     copy_mpv_source "$dest"
+    # A repository of its own: inside another one (this checkout, where out/ is),
+    # git apply silently skips files outside the current directory, and on
+    # Windows GIT_CEILING_DIRECTORIES doesn't keep it from finding this one.
+    git -C "$dest" init -q
     for patch in "$REPO/patches/mpv/$PLATFORM"/*.patch; do
         [[ -e $patch ]] || continue
-        GIT_CEILING_DIRECTORIES="$BUILD_ROOT" git -C "$dest" apply --whitespace=error "$patch"
+        git -C "$dest" apply --whitespace=error "$patch"
     done
+    # mpv names its version from git when it can; it's the pinned tag's.
+    rm -rf -- "$dest/.git"
 }
 
 prepare_android_mpv() {

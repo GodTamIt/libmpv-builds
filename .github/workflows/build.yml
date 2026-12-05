@@ -151,6 +151,9 @@ jobs:
       - name: Package Linux or mobile
         if: runner.os != 'Windows' && matrix.group != 'macos'
         run: python3 scripts/package.py "$GROUP" --out out --dist dist
+      - name: Play in the iOS Simulator
+        if: matrix.group == 'ios'
+        run: tests/ios_simulator.sh dist/libmpv-ios.zip
       - name: Archive the macOS stage
         if: matrix.group == 'macos'
         run: tar -czf "$TARGETS-stage.tar.gz" -C out "$TARGETS/stage"

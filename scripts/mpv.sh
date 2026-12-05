@@ -1,31 +1,32 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-copy_mpv_source() {
-    local dest=$1
-    rm -rf -- "$dest"
-    if [[ -e $SRC/mpv/.git ]]; then
-        mkdir -p -- "$dest"
-        git -C "$SRC/mpv" archive HEAD | tar -xf - -C "$dest"
-    else
-        cp -R -- "$SRC/mpv" "$dest"
-    fi
+# The pinned mpv with this platform's patches (patches/README.md).
+prepare_mpv() {
+    patched_source mpv "$1"
 }
 
-# The pinned mpv with this platform's patches (patches/mpv/<platform>).
-prepare_mpv() {
-    local dest=$1 patch
-    copy_mpv_source "$dest"
-    # A repository of its own: inside another one (this checkout, where out/ is),
-    # git apply silently skips files outside the current directory, and on
-    # Windows GIT_CEILING_DIRECTORIES doesn't keep it from finding this one.
-    git -C "$dest" init -q
-    for patch in "$REPO/patches/mpv/$PLATFORM"/*.patch; do
-        [[ -e $patch ]] || continue
-        git -C "$dest" apply --whitespace=error "$patch"
-    done
-    # mpv names its version from git when it can; it's the pinned tag's.
-    rm -rf -- "$dest/.git"
+# ao_spatial's renderer (SpatialAudioBridge), as archives and an mpv-spatial.pc that
+# mpv's build links into libmpv.
+build_spatial() {
+    local mpv_src=$1 out=$BUILD_ROOT/spatial rust rust_target swift_target
+    case $TARGET in
+        ios-arm64) rust_target=aarch64-apple-ios ;;
+        ios-simulator-arm64) rust_target=aarch64-apple-ios-sim ;;
+        ios-simulator-x86_64) rust_target=x86_64-apple-ios ;;
+        *) build_error "no spatial audio for $TARGET" ;;
+    esac
+    swift_target=$APPLE_ARCH-apple-ios$APPLE_DEPLOYMENT_TARGET
+    [[ $APPLE_SDK != iphonesimulator ]] || swift_target+=-simulator
+    rust=$(python3 "$REPO/scripts/versions.py" sdk-field toolchain.rust)
+    require_tool rustup
+    rustup toolchain install "$rust" --profile minimal --no-self-update --target "$rust_target" >/dev/null
+    python3 "$REPO/scripts/spatial.py" --source "$SRC/spatialaudiobridge" --output "$out" --mpv "$mpv_src" \
+        --target "$swift_target" --sdk "$APPLE_SYSROOT" --rust-target "$rust_target" --rust "$rust" \
+        --version "$(python3 "$REPO/scripts/versions.py" version spatialaudiobridge)" \
+        --minimum "$APPLE_DEPLOYMENT_TARGET"
+    PKG_CONFIG_LIBDIR=$out/pkgconfig:$PKG_CONFIG_LIBDIR
+    export PKG_CONFIG_LIBDIR
 }
 
 prepare_android_mpv() {
@@ -100,8 +101,14 @@ build_mpv() (
             export MACOS_SDK=$APPLE_SYSROOT
             MACOS_SDK_VERSION=$(xcrun --sdk "$APPLE_SDK" --show-sdk-version)
             export MACOS_SDK_VERSION
-            options+=(-Daudiounit=enabled -Davfoundation=enabled -Dvo-avfoundation=enabled -Dios-gl=enabled)
-            mpv_ldflags+=(-framework AVFoundation -framework CoreVideo -framework OpenGLES)
+            # TrueHD Atmos and DTS:X as spatial audio (ao_spatial), in Swift, against
+            # the system's Swift runtime.
+            build_spatial "$mpv_src"
+            options+=(-Daudiounit=enabled -Davfoundation=enabled -Dvo-avfoundation=enabled -Dios-gl=enabled
+                      -Dspatial-audio=enabled)
+            mpv_ldflags+=(-framework AVFoundation -framework CoreVideo -framework OpenGLES
+                          "-L$(dirname -- "$(dirname -- "$(xcrun --sdk "$APPLE_SDK" --find swiftc)")")/lib/swift/$APPLE_SDK"
+                          -L/usr/lib/swift)
             ;;
         android)
             prepare_android_mpv "$mpv_src"

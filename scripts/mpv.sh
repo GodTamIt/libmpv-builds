@@ -80,8 +80,11 @@ build_mpv() (
             fi
             ;;
         macos)
-            # The CGL VideoToolbox mapper requires Cocoa even without the Swift player.
-            options+=(-Dcoreaudio=enabled -Dcocoa=enabled -Dgl-cocoa=enabled -Dvideotoolbox-gl=enabled)
+            # The CGL VideoToolbox mapper requires Cocoa, which since mpv 0.42 is
+            # built with its Swift half (the clipboard and app bridge include the
+            # header Swift generates), against the system's Swift runtime.
+            options+=(-Dcoreaudio=enabled -Dcocoa=enabled -Dswift-build=enabled -Dgl-cocoa=enabled
+                      -Dvideotoolbox-gl=enabled)
             mpv_ldflags+=(-framework CoreVideo -framework IOSurface)
             ;;
         ios)

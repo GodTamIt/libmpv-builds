@@ -23,9 +23,20 @@ meson_array() {
 }
 
 write_cross_file() {
-    local system=$1 cpu=$2
+    local system=$1 cpu=$2 native=$BUILD_ROOT/native.ini
     CROSS_FILE=$BUILD_ROOT/cross.ini
-    meson_machine=(--cross-file "$CROSS_FILE")
+    # Some dependencies (FriBidi) build generators to run here, which the target's
+    # SDKROOT mustn't reach: on Apple hosts, ask for the Mac's SDK by name.
+    {
+        printf '[binaries]\n'
+        if [[ $(uname -s) == Darwin ]]; then
+            printf "c = ['xcrun', '--sdk', 'macosx', 'clang']\n"
+            printf "cpp = ['xcrun', '--sdk', 'macosx', 'clang++']\n"
+        else
+            printf "c = 'cc'\ncpp = 'c++'\n"
+        fi
+    } > "$native"
+    meson_machine=(--cross-file "$CROSS_FILE" --native-file "$native")
     {
         printf '[binaries]\n'
         printf 'c = %s\n' "$(meson_array "$CC")"

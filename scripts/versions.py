@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 import urllib.request
 
@@ -242,7 +243,7 @@ def sdk_fetch(sdk, target, destination):
         (unpacked / ".sha256").write_text(entry["sha256"] + "\n")
         if destination.exists():
             shutil.rmtree(destination)
-        unpacked.rename(destination)
+        rename(unpacked, destination)
 
 
 def apply(pin, tag, commit):
@@ -263,6 +264,19 @@ def apply(pin, tag, commit):
     LOCK.write_text(before + header + section + separator + after, encoding="utf-8")
 
 
+def rename(source, destination):
+    """Windows refuses to move a directory while it scans the files just written
+    into it, so a fresh checkout gets a few tries."""
+    for attempt in range(6):
+        try:
+            source.rename(destination)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(2 * (attempt + 1))
+
+
 def fetch_ref(repo, ref, destination, submodules=False):
     """A shallow checkout of repo at ref (a commit or a tag), falling back to a full
     fetch for servers that won't serve an unadvertised commit."""
@@ -281,7 +295,7 @@ def fetch_ref(repo, ref, destination, submodules=False):
             raise ValueError(f"{repo}: could not check out {ref}")
         if submodules:
             git("submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
-        checkout.rename(destination)
+        rename(checkout, destination)
 
 
 def fetch_one(pin, destination):
@@ -302,7 +316,7 @@ def fetch_one(pin, destination):
                 raise ValueError(f"{pin.name}: could not check out {pin.commit}")
             if pin.submodules:
                 git("submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
-            checkout.rename(destination)
+            rename(checkout, destination)
     if pin.submodules and any(line[0] in "-+U" for line in git("submodule", "status", "--recursive", cwd=destination).splitlines() if line):
         raise ValueError(f"{destination}: submodule does not match its source pin")
 

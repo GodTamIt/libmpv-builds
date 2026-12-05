@@ -278,16 +278,25 @@ def rename(source, destination):
             time.sleep(2 * (attempt + 1))
 
 
+# Where else a source is, as ffmpeg-builds' scripts name them: Savannah, which alone
+# serves libiconv and gnulib, has outages of hours.
+MIRRORS = {
+    "https://git.savannah.gnu.org/git/libiconv.git": ["git://git.git.savannah.gnu.org/libiconv.git"],
+    "https://git.savannah.gnu.org/git/gnulib.git": ["https://github.com/coreutils/gnulib.git"],
+}
+
+
 def fetch_ref(repo, ref, destination, submodules=False):
-    """fetch_ref_once, a few times over: some hosts (Savannah, which alone serves
-    libiconv) have outages of minutes."""
+    """fetch_ref_once from the repository or its mirrors, a few times over."""
     for attempt in range(4):
-        try:
-            return fetch_ref_once(repo, ref, destination, submodules)
-        except subprocess.CalledProcessError:
-            if attempt == 3:
-                raise
-            time.sleep(60 * (attempt + 1))
+        for source in [repo, *MIRRORS.get(repo, [])]:
+            try:
+                return fetch_ref_once(source, ref, destination, submodules)
+            except subprocess.CalledProcessError:
+                pass
+        if attempt == 3:
+            raise ValueError(f"couldn't fetch {ref} from {repo} or its mirrors")
+        time.sleep(60 * (attempt + 1))
 
 
 def fetch_ref_once(repo, ref, destination, submodules=False):

@@ -110,8 +110,11 @@ def linux(stage: Path, root: Path) -> None:
             "includedir": "${prefix}/include",
         }
         if variables == relocatable and not re.search(r"(?:^|[\s=]|-I|-L)/", text):
+            # libmpv.so holds its libraries, which the package doesn't ship, and
+            # pkg-config insists on Requires.private even for a dynamic link.
+            text = re.sub(r"^(?:Requires|Libs)\.private:.*\n", "", text, flags=re.M)
             (destination / "pkgconfig").mkdir()
-            shutil.copy2(pc, destination / "pkgconfig" / pc.name)
+            (destination / "pkgconfig" / pc.name).write_text(text, encoding="utf-8")
 
 
 def windows(target: str, stage: Path, root: Path, work: Path) -> str:

@@ -6,8 +6,8 @@ prepare_mpv() {
     patched_source mpv "$1"
 }
 
-# ao_spatial's renderer (SpatialAudioBridge), as archives and an mpv-spatial.pc that
-# mpv's build links into libmpv.
+# ao_spatial's renderer (SpatialAudioBridge), as archives and an mpv-spatial.pc in
+# the prefix that mpv's build links into libmpv.
 build_spatial() {
     local mpv_src=$1 out=$BUILD_ROOT/spatial rust rust_target swift_target
     case $TARGET in
@@ -25,8 +25,8 @@ build_spatial() {
         --target "$swift_target" --sdk "$APPLE_SYSROOT" --rust-target "$rust_target" --rust "$rust" \
         --version "$(python3 "$REPO/scripts/versions.py" version spatialaudiobridge)" \
         --minimum "$APPLE_DEPLOYMENT_TARGET"
-    PKG_CONFIG_LIBDIR=$out/pkgconfig:$PKG_CONFIG_LIBDIR
-    export PKG_CONFIG_LIBDIR
+    # The cross file names pkg-config's directories, whatever the environment says.
+    cp -- "$out/pkgconfig/mpv-spatial.pc" "$PREFIX/lib/pkgconfig/"
 }
 
 prepare_android_mpv() {

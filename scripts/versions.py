@@ -13,10 +13,18 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "versions.toml"
+# FFmpeg comes prebuilt, as the static LGPL SDK of GodTamIt/ffmpeg-builds: this is a
+# copy of the manifest.toml of the release it's pinned to.
+SDK_LOCK = ROOT / "ffmpeg-sdk.toml"
+SDK_REPO = "https://github.com/GodTamIt/ffmpeg-builds.git"
+SDK_RELEASES = "https://github.com/GodTamIt/ffmpeg-builds/releases/download"
+SDK_TAG = re.compile(r"sdk-(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?-r([1-9]\d*)", re.ASCII)
 SHA = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 ASSETS = (
     "libmpv-android.aar",
     "libmpv-corresponding-source.tar.gz",
@@ -30,8 +38,6 @@ ASSETS = (
 
 NOTICES = {
     "mpv": ("Copyright", "LICENSE.LGPL", "LICENSE.GPL"),
-    "ffmpeg": ("COPYING.LGPLv2.1", "COPYING.LGPLv3", "COPYING.GPLv3", "LICENSE.md"),
-    "dav1d": ("COPYING",),
     "libplacebo": (
         "LICENSE", "3rdparty/glad/LICENSE", "3rdparty/fast_float/LICENSE-APACHE",
         "3rdparty/fast_float/LICENSE-BOOST", "3rdparty/fast_float/LICENSE-MIT",
@@ -40,7 +46,6 @@ NOTICES = {
     "freetype": ("LICENSE.TXT", "docs/FTL.TXT"),
     "harfbuzz": ("COPYING",),
     "fribidi": ("COPYING",),
-    "openssl": ("LICENSE.txt",),
 }
 
 
@@ -91,9 +96,9 @@ def git(*args, cwd=ROOT):
     return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
 
 
-def remote_tags(pin, *patterns):
+def remote_tags(repo, *patterns):
     tags, peeled = {}, {}
-    for line in git("ls-remote", "--tags", pin.repo, *patterns).splitlines():
+    for line in git("ls-remote", "--tags", repo, *patterns).splitlines():
         commit, ref = line.split("\t", 1)
         tag = ref.removeprefix("refs/tags/")
         if tag.endswith("^{}"):
@@ -106,7 +111,7 @@ def remote_tags(pin, *patterns):
 def candidates(pin):
     current = pin.release(pin.tag)
     best = {}
-    for tag, commit in remote_tags(pin, f"refs/tags/{pin.tag_prefix}*").items():
+    for tag, commit in remote_tags(pin.repo, f"refs/tags/{pin.tag_prefix}*").items():
         release = pin.release(tag)
         if not release or release <= current:
             continue
@@ -123,10 +128,121 @@ def candidates(pin):
     return found
 
 
-def updates(pins):
+def updates(pins, sdk=None):
     with ThreadPoolExecutor(max_workers=4) as pool:
         found = [row for rows in pool.map(candidates, pins) for row in rows]
+    if sdk is not None:
+        found += sdk_candidates(sdk)
     return sorted(found, key=lambda row: row["mode"] != "auto")
+
+
+def sdk_release(tag):
+    match = SDK_TAG.fullmatch(tag)
+    return tuple(int(part or "0") for part in match.groups()) if match else None
+
+
+def sdk_name(release):
+    return f"{format_release(release[:3])}-r{release[3]}"
+
+
+def load_sdk(path=SDK_LOCK):
+    sdk = tomllib.loads(path.read_text(encoding="utf-8"))
+    tag = sdk.get("tag", "")
+    release = sdk_release(tag)
+    if not release or format_release(release[:3]) != sdk.get("version") or release[3] != sdk.get("revision"):
+        raise ValueError(f"{path.name}: tag {tag!r} doesn't match its version and revision")
+    if not SHA.fullmatch(sdk.get("commit", "")):
+        raise ValueError(f"{path.name}: invalid FFmpeg commit")
+    prefix = f"{SDK_RELEASES}/{tag}/"
+    if not sdk.get("targets"):
+        raise ValueError(f"{path.name}: no targets")
+    for target, entry in sdk["targets"].items():
+        if not entry.get("url", "").startswith(prefix) or not SHA256.fullmatch(entry.get("sha256", "")):
+            raise ValueError(f"{path.name}: {target} needs a url in {prefix} and a sha256")
+    for name, component in sdk.get("components", {}).items():
+        for key in ("repo", "repo2"):
+            if key in component and not re.fullmatch(r"https://[\w.-]+/[\w./-]+", component[key], re.ASCII):
+                raise ValueError(f"{path.name}: {name} needs an HTTPS {key}")
+        if not component.get("commit") or ("repo2" in component) != ("commit2" in component):
+            raise ValueError(f"{path.name}: {name} needs a commit for each repo")
+    return sdk
+
+
+def sdk_candidates(sdk):
+    current = sdk_release(sdk["tag"])
+    best = {}
+    for tag, commit in remote_tags(SDK_REPO, "refs/tags/sdk-*").items():
+        release = sdk_release(tag)
+        if not release or release <= current:
+            continue
+        same_line = release[:2] == current[:2]
+        row = (release, tag, commit)
+        if same_line not in best or row > best[same_line]:
+            best[same_line] = row
+    found = []
+    for same_line in (True, False):
+        if same_line in best:
+            release, tag, commit = best[same_line]
+            found.append({"name": "ffmpeg-sdk", "mode": "auto" if same_line else "review",
+                          "from": sdk_name(current), "to": sdk_name(release), "tag": tag, "commit": commit})
+    return found
+
+
+def download(url):
+    with urllib.request.urlopen(url, timeout=120) as response:
+        return response.read()
+
+
+def apply_sdk(sdk, tag, commit):
+    release = sdk_release(tag)
+    if not release or release <= sdk_release(sdk["tag"]) or not SHA.fullmatch(commit):
+        raise ValueError("ffmpeg-sdk: not a newer SDK release and commit")
+    ref = f"refs/tags/{tag}"
+    if remote_tags(SDK_REPO, ref, f"{ref}^{{}}").get(tag) != commit:
+        raise ValueError(f"ffmpeg-sdk: {tag} does not resolve to {commit}")
+    manifest = download(f"{SDK_RELEASES}/{tag}/manifest.toml")
+    sums = download(f"{SDK_RELEASES}/{tag}/SHA256SUMS").decode()
+    if f"{hashlib.sha256(manifest).hexdigest()}  manifest.toml" not in sums.splitlines():
+        raise ValueError(f"ffmpeg-sdk: {tag}'s manifest.toml doesn't match its SHA256SUMS")
+    with tempfile.TemporaryDirectory() as tmp:
+        candidate = Path(tmp) / SDK_LOCK.name
+        candidate.write_bytes(manifest)
+        if load_sdk(candidate)["tag"] != tag:
+            raise ValueError(f"ffmpeg-sdk: {tag}'s manifest names another release")
+        missing = set(sdk["targets"]) - set(load_sdk(candidate)["targets"])
+        if missing:
+            raise ValueError(f"ffmpeg-sdk: {tag} lacks {', '.join(sorted(missing))}")
+    SDK_LOCK.write_bytes(manifest)
+
+
+def sdk_fetch(sdk, target, destination):
+    """Unpacks the pinned SDK slice for target into destination, checking its sha256."""
+    entry = sdk["targets"].get(target)
+    if not entry:
+        raise ValueError(f"{sdk['tag']} has no {target} slice")
+    stamp = destination / ".sha256"
+    if stamp.is_file() and stamp.read_text().strip() == entry["sha256"]:
+        return
+    data = download(entry["url"])
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise ValueError(f"{entry['url']} doesn't match its pinned sha256")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ffmpeg-sdk-", dir=destination.parent) as tmp:
+        packed = Path(tmp) / "slice.tar.zst"
+        packed.write_bytes(data)
+        with subprocess.Popen(["zstd", "-dcq", packed.name], cwd=tmp, stdout=subprocess.PIPE) as proc:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+                archive.extractall(tmp, filter="data")
+            if proc.wait():
+                raise ValueError(f"{entry['url']}: zstd failed")
+        unpacked = Path(tmp) / "ffmpeg-sdk"
+        info = tomllib.loads((unpacked / "share" / "ffmpeg-sdk" / "buildinfo.toml").read_text(encoding="utf-8"))
+        if info.get("target") != target:
+            raise ValueError(f"{entry['url']} holds {info.get('target')}, not {target}")
+        (unpacked / ".sha256").write_text(entry["sha256"] + "\n")
+        if destination.exists():
+            shutil.rmtree(destination)
+        unpacked.rename(destination)
 
 
 def apply(pin, tag, commit):
@@ -134,7 +250,7 @@ def apply(pin, tag, commit):
     if not release or release <= pin.release(pin.tag) or not SHA.fullmatch(commit):
         raise ValueError(f"{pin.name}: not a newer stable version and commit")
     ref = f"refs/tags/{tag}"
-    if remote_tags(pin, ref, f"{ref}^{{}}").get(tag) != commit:
+    if remote_tags(pin.repo, ref, f"{ref}^{{}}").get(tag) != commit:
         raise ValueError(f"{pin.name}: upstream tag {tag} does not resolve to {commit}")
     text = LOCK.read_text(encoding="utf-8")
     header = f"[{pin.name}]\n"
@@ -145,6 +261,27 @@ def apply(pin, tag, commit):
         if count != 1:
             raise ValueError(f"{pin.name}: expected one {key} in {LOCK.name}")
     LOCK.write_text(before + header + section + separator + after, encoding="utf-8")
+
+
+def fetch_ref(repo, ref, destination, submodules=False):
+    """A shallow checkout of repo at ref (a commit or a tag), falling back to a full
+    fetch for servers that won't serve an unadvertised commit."""
+    with tempfile.TemporaryDirectory(prefix=".fetch-", dir=destination.parent) as tmp:
+        checkout = Path(tmp) / "tree"
+        git("init", "--quiet", str(checkout))
+        git("remote", "add", "origin", repo, cwd=checkout)
+        git("config", "core.autocrlf", "false", cwd=checkout)
+        try:
+            git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", ref, cwd=checkout)
+            git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=checkout)
+        except subprocess.CalledProcessError:
+            git("fetch", "--quiet", "--filter=blob:none", "--tags", "origin", cwd=checkout)
+            git("checkout", "--quiet", "--detach", ref, cwd=checkout)
+        if SHA.fullmatch(ref) and git("rev-parse", "HEAD", cwd=checkout) != ref:
+            raise ValueError(f"{repo}: could not check out {ref}")
+        if submodules:
+            git("submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
+        checkout.rename(destination)
 
 
 def fetch_one(pin, destination):
@@ -177,7 +314,7 @@ def fetch(pins, destination):
         list(pool.map(lambda pin: fetch_one(pin, destination / pin.name), pins.values()))
 
 
-def notices(pins, src, destination):
+def notices(pins, sdk, src, sdk_dir, destination):
     destination.mkdir(parents=True, exist_ok=True)
     for name in ("COPYRIGHT", "LICENSE"):
         shutil.copyfile(ROOT / name, destination / name)
@@ -188,11 +325,22 @@ def notices(pins, src, destination):
             path = destination / pin.name / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src / pin.name / relative, path)
+    # FFmpeg and what it links come from the SDK, with their notices and sources.
+    shared = sdk_dir / "share" / "ffmpeg-sdk"
+    shutil.copytree(shared / "licenses", destination / "ffmpeg-sdk", dirs_exist_ok=True)
+    shutil.copyfile(sdk_dir / "SOURCE.txt", destination / "ffmpeg-sdk" / "SOURCE.txt")
+    lines.append(f"ffmpeg-sdk {sdk['tag']} {SDK_REPO}")
+    # The libraries this slice links, as the build scripts named them (25-openssl.sh).
+    linked = {"ffmpeg", *(script.removesuffix(".sh").split("-", 1)[1]
+                          for script in (shared / "components.txt").read_text().split())}
+    for name, component in sdk.get("components", {}).items():
+        if name in linked:
+            lines.append(f"  {name} {component['commit']} {component['repo']}")
     (destination / "SOURCE.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def input_digest(root=ROOT):
-    paths = [root / name for name in ("versions.toml", "build.sh", "COPYRIGHT", "LICENSE", ".github/workflows/build.yml")]
+    paths = [root / name for name in ("versions.toml", "ffmpeg-sdk.toml", "build.sh", "COPYRIGHT", "LICENSE", ".github/workflows/build.yml")]
     paths.extend(path for path in (root / "scripts").rglob("*") if path.suffix in (".sh", ".py", ".c"))
     paths.extend(path for path in (root / "patches").rglob("*") if path.is_file())
     digest = hashlib.sha256()
@@ -221,7 +369,20 @@ def add_git_tree(archive, repo, prefix, include_submodules=False):
                 add_git_tree(archive, repo / path, f"{prefix}/{path}", include_submodules=True)
 
 
-def source(pins, output):
+def fetch_sdk_sources(sdk, destination):
+    """The scripts that built the SDK, and every component it links, at the revisions built."""
+    destination.mkdir(parents=True)
+    trees = [("ffmpeg-builds", SDK_REPO, sdk["tag"])]
+    for name, component in sdk.get("components", {}).items():
+        trees.append((name, component["repo"], component["commit"]))
+        if "repo2" in component:
+            trees.append((f"{name}-{Path(component['repo2']).stem}", component["repo2"], component["commit2"]))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda tree: fetch_ref(tree[1], tree[2], destination / tree[0]), trees))
+    return [(name, destination / name) for name, _, _ in trees]
+
+
+def source(pins, sdk, output):
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("source bundles must be built from a clean commit")
     output = output.resolve()
@@ -236,10 +397,12 @@ def source(pins, output):
                 for pin in pins.values():
                     add_git_tree(archive, work / "upstream" / pin.name,
                                  f"libmpv-corresponding-source/upstream/{pin.name}", pin.submodules)
+                for name, tree in fetch_sdk_sources(sdk, work / "ffmpeg-sdk"):
+                    add_git_tree(archive, tree, f"libmpv-corresponding-source/ffmpeg-sdk/{name}")
         packed.replace(output)
 
 
-def manifest(pins, dist, tag, commit):
+def manifest(pins, sdk, dist, tag, commit):
     if not re.fullmatch(re.escape(pins["mpv"].version) + r"-r[1-9][0-9]*", tag):
         raise ValueError("release tag does not match the mpv version")
     if not SHA.fullmatch(commit) or git("rev-parse", "HEAD") != commit:
@@ -252,6 +415,8 @@ def manifest(pins, dist, tag, commit):
     for pin in pins.values():
         lines += ["", f"[components.{pin.name}]", f'version = "{pin.version}"',
                   f'tag = "{pin.tag}"', f'commit = "{pin.commit}"', f'repo = "{pin.repo}"']
+    lines += ["", "[components.ffmpeg-sdk]", f'version = "{sdk["version"]}"', f'tag = "{sdk["tag"]}"',
+              f'commit = "{sdk["commit"]}"', f'repo = "{SDK_REPO}"']
     sums = []
     for name in ASSETS:
         path = dist / name
@@ -276,7 +441,12 @@ def main():
     sub.add_parser("source").add_argument("output", type=Path)
     notices_args = sub.add_parser("notices")
     notices_args.add_argument("src", type=Path)
+    notices_args.add_argument("sdk", type=Path)
     notices_args.add_argument("destination", type=Path)
+    sdk_args = sub.add_parser("sdk-fetch")
+    sdk_args.add_argument("target")
+    sdk_args.add_argument("destination", type=Path)
+    sub.add_parser("sdk-field").add_argument("key")
     sub.add_parser("updates").add_argument("--name")
     apply_args = sub.add_parser("apply")
     apply_args.add_argument("name")
@@ -288,7 +458,7 @@ def main():
     manifest_args.add_argument("--commit", required=True)
     args = parser.parse_args()
     try:
-        pins = load_pins()
+        pins, sdk = load_pins(), load_sdk()
         if args.command == "version":
             print(pins["mpv"].version)
         elif args.command == "inputs":
@@ -296,16 +466,30 @@ def main():
         elif args.command == "fetch":
             fetch(pins, args.destination)
         elif args.command == "source":
-            source(pins, args.output)
+            source(pins, sdk, args.output)
         elif args.command == "notices":
-            notices(pins, args.src, args.destination)
+            notices(pins, sdk, args.src, args.sdk, args.destination)
+        elif args.command == "sdk-fetch":
+            sdk_fetch(sdk, args.target, args.destination.resolve())
+        elif args.command == "sdk-field":
+            value = sdk
+            for part in args.key.split("."):
+                value = value[part]
+            print(value)
         elif args.command == "updates":
-            print(json.dumps(updates([pins[args.name]] if args.name else pins.values())))
+            if args.name == "ffmpeg-sdk":
+                print(json.dumps(updates([], sdk)))
+            else:
+                print(json.dumps(updates([pins[args.name]] if args.name else pins.values(), None if args.name else sdk)))
         elif args.command == "apply":
-            apply(pins[args.name], args.tag, args.commit)
+            if args.name == "ffmpeg-sdk":
+                apply_sdk(sdk, args.tag, args.commit)
+            else:
+                apply(pins[args.name], args.tag, args.commit)
         elif args.command == "manifest":
-            manifest(pins, args.dist, args.tag, args.commit)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as error:
+            manifest(pins, sdk, args.dist, args.tag, args.commit)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError,
+            tomllib.TOMLDecodeError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

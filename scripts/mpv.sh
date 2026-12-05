@@ -47,6 +47,10 @@ path.write_text(text, encoding="utf-8")
 PY
 }
 
+ffmpeg_has() {
+    grep -Fxq "#define CONFIG_$1 1" "$FFMPEG_SDK/share/ffmpeg-sdk/config.h"
+}
+
 # The toolchain arrays are initialized by setup_platform.
 # shellcheck disable=SC2154
 build_mpv() (
@@ -59,8 +63,8 @@ build_mpv() (
         linux)
             # The prefix has only archives. Use shared lookup for host libraries.
             prefer_static=false
-            options+=("-Dpkg_config_path=$PREFIX/lib/pkgconfig" -Dalsa=enabled -Dpulse=enabled)
-            if grep -Fxq '#define CONFIG_VAAPI 1' "$BUILD_ROOT/ffmpeg/config.h" &&
+            options+=("-Dpkg_config_path=$PREFIX/lib/pkgconfig,$FFMPEG_SDK/lib/pkgconfig" -Dalsa=enabled -Dpulse=enabled)
+            if ffmpeg_has VAAPI &&
                 pkg-config --exists 'libva >= 1.1.0' 'libva-drm >= 1.1.0' \
                     'libdrm >= 2.4.114' 'libdisplay-info >= 0.1.1'; then
                 options+=(-Dvaapi=enabled -Dvaapi-drm=enabled -Ddrm=enabled)
@@ -96,6 +100,11 @@ build_mpv() (
             options+=(-Degl-android=enabled -Daudiotrack=enabled -Daaudio=enabled -Dandroid-media-ndk=enabled)
             ;;
     esac
+
+    # Nvidia's decoder, where the SDK has it: mpv loads the driver at run time.
+    if ffmpeg_has NVDEC; then
+        options+=(-Dcuda-hwaccel=enabled -Dcuda-interop=enabled)
+    fi
 
     case $PLATFORM in
         linux|android) mpv_ldflags+=('-Wl,--exclude-libs,ALL') ;;

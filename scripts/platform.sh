@@ -40,7 +40,7 @@ write_cross_file() {
         printf '\n[host_machine]\n'
         printf "system = '%s'\ncpu_family = '%s'\ncpu = '%s'\nendian = 'little'\n" "$system" "$ARCH" "$cpu"
         printf '\n[properties]\nneeds_exe_wrapper = true\n'
-        printf 'pkg_config_libdir = %s\n' "$(meson_array "$PREFIX/lib/pkgconfig" "$PREFIX/share/pkgconfig")"
+        printf 'pkg_config_libdir = %s\n' "$(meson_array "$PREFIX/lib/pkgconfig" "$PREFIX/share/pkgconfig" "$FFMPEG_SDK/lib/pkgconfig")"
         printf '\n[built-in options]\npkg_config_path = []\n'
         local lang
         for lang in c cpp; do
@@ -63,8 +63,9 @@ setup_android() {
         build_error 'set ANDROID_NDK_ROOT to an Android NDK r28 or later (CI: 28.2.13676358)'
     ANDROID_NDK_ROOT=$(cd -- "$ANDROID_NDK_ROOT" && pwd -P)
     while IFS= read -r line; do
-        if [[ $line =~ ^Pkg\.Revision[[:space:]]*=[[:space:]]*([0-9]+) ]]; then
-            revision=${BASH_REMATCH[1]}
+        if [[ $line =~ ^Pkg\.Revision[[:space:]]*=[[:space:]]*(([0-9]+)[0-9.]*) ]]; then
+            ANDROID_NDK_REVISION=${BASH_REMATCH[1]}
+            revision=${BASH_REMATCH[2]}
             break
         fi
     done < "$ANDROID_NDK_ROOT/source.properties"
@@ -87,7 +88,7 @@ setup_android() {
     RANLIB=$bin/llvm-ranlib
     STRIP=$bin/llvm-strip
     ldflags=('-Wl,-z,max-page-size=16384')
-    export ANDROID_NDK_ROOT ANDROID_ABI ANDROID_API ANDROID_TARGET ANDROID_TOOLCHAIN ANDROID_SYSROOT
+    export ANDROID_NDK_ROOT ANDROID_NDK_REVISION ANDROID_ABI ANDROID_API ANDROID_TARGET ANDROID_TOOLCHAIN ANDROID_SYSROOT
     export ANDROID_NDK_HOME=$ANDROID_NDK_ROOT
     write_cross_file android "$cpu"
 }
@@ -193,6 +194,17 @@ setup_platform() {
     PREFIX=$BUILD_ROOT/prefix
     STAGE=$BUILD_ROOT/stage
     SRC=$BUILD_ROOT/src
+    # FFmpeg's static SDK: the pinned release's slice, or an unpacked one given here.
+    if [[ -n ${FFMPEG_SDK:-} ]]; then
+        FFMPEG_SDK_GIVEN=1
+        FFMPEG_SDK=$(cd -- "$FFMPEG_SDK" && pwd -P)
+        if [[ $PLATFORM == windows ]]; then
+            FFMPEG_SDK=$(cygpath -m "$FFMPEG_SDK")
+        fi
+    else
+        FFMPEG_SDK_GIVEN=
+        FFMPEG_SDK=$BUILD_ROOT/ffmpeg-sdk
+    fi
     mkdir -p -- "$PREFIX" "$STAGE" "$SRC"
     JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || printf '1\n')}
     [[ $JOBS =~ ^[1-9][0-9]*$ ]] || build_error 'JOBS must be a positive integer'
@@ -220,6 +232,34 @@ setup_platform() {
     for tool in "$CC" "$CXX" "$AR" "$RANLIB" "$STRIP"; do
         require_tool "$tool"
     done
-    export REPO TARGET PLATFORM ARCH BUILD_ROOT PREFIX STAGE SRC JOBS CROSS_FILE
+    export REPO TARGET PLATFORM ARCH BUILD_ROOT PREFIX STAGE SRC JOBS CROSS_FILE FFMPEG_SDK
     export CC CXX AR RANLIB STRIP
+}
+
+# The SDK's static libraries carry their compiler's expectations, so they're linked
+# with the toolchain and deployment target they were built for.
+sdk_info() {
+    sed -n "s/^$1 = \"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$FFMPEG_SDK/share/ffmpeg-sdk/buildinfo.toml"
+}
+
+fetch_ffmpeg_sdk() {
+    if [[ -z $FFMPEG_SDK_GIVEN ]]; then
+        require_tool zstd
+        python3 "$REPO/scripts/versions.py" sdk-fetch "$TARGET" "$FFMPEG_SDK"
+    fi
+    [[ -f $FFMPEG_SDK/share/ffmpeg-sdk/buildinfo.toml ]] || build_error "$FFMPEG_SDK isn't an FFmpeg SDK"
+    [[ $(sdk_info target) == "$TARGET" ]] || build_error "$FFMPEG_SDK is for $(sdk_info target), not $TARGET"
+    case $PLATFORM in
+        android)
+            [[ $(sdk_info android_ndk) == "$ANDROID_NDK_REVISION" && $(sdk_info android_api) == "$ANDROID_API" ]] ||
+                build_error "the FFmpeg SDK wants NDK $(sdk_info android_ndk) at API $(sdk_info android_api)"
+            ;;
+        macos|ios)
+            local xcode
+            xcode=$(xcodebuild -version | sed -n 's/^Xcode //p')
+            [[ $(sdk_info xcode) == "$xcode" && $(sdk_info min_os) == "$APPLE_DEPLOYMENT_TARGET" ]] ||
+                build_error "the FFmpeg SDK wants Xcode $(sdk_info xcode) and $PLATFORM $(sdk_info min_os)"
+            ;;
+    esac
+    printf 'FFmpeg SDK: %s, %s\n' "$FFMPEG_SDK" "$(sdk_info license)"
 }

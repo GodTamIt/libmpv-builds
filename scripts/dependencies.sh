@@ -91,109 +91,14 @@ path.write_text(text, encoding='utf-8')
 PY
 }
 
-build_openssl() (
-    local openssl_target ssl_dir=/etc/ssl
-
-    case $PLATFORM/$ARCH in
-        linux/x86_64|linux/aarch64) openssl_target=linux-$ARCH ;;
-        linux/x86) openssl_target=linux-x86 ;;
-        linux/arm) openssl_target=linux-armv4 ;;
-        android/aarch64) openssl_target=android-arm64 ;;
-        android/arm|android/x86|android/x86_64) openssl_target=android-$ARCH ;;
-        *) printf 'No OpenSSL target for %s/%s\n' "$PLATFORM" "$ARCH" >&2; exit 1 ;;
-    esac
-
-    if [[ $PLATFORM == android ]]; then
-        export PATH="$ANDROID_TOOLCHAIN/bin:$PATH"
-        export CPPFLAGS="-D__ANDROID_API__=$ANDROID_API"
-        ssl_dir=/system/etc/security
-    fi
-
-    mkdir -p "$BUILD_ROOT/openssl"
-    cd "$BUILD_ROOT/openssl" || exit
-    CFLAGS="${cflags[*]}" LDFLAGS="${ldflags[*]}" \
-        perl "$SRC/openssl/Configure" "$openssl_target" \
-        --prefix="$PREFIX" --libdir=lib --openssldir="$ssl_dir" \
-        no-shared no-module no-tests no-apps
-    make -j "$JOBS" build_libs
-    make install_dev
-)
-
-build_ffmpeg() (
-    local target_os pkgconfig_libdir=$PKG_CONFIG_PATH
-    local -a ffmpeg_args=()
-    local -a required=(CONFIG_HTTPS_PROTOCOL CONFIG_LIBDAV1D_DECODER)
-
-    case $PLATFORM in
-        linux)
-            target_os=linux
-            ffmpeg_args+=(--enable-openssl --enable-version3)
-            required+=(CONFIG_OPENSSL)
-            if pkg-config --exists 'libva >= 1.1.0' libva-drm; then
-                pkgconfig_libdir=${PKG_CONFIG_LIBDIR-$(pkg-config --variable=pc_path pkg-config)}
-                ffmpeg_args+=(--enable-vaapi)
-                required+=(CONFIG_VAAPI)
-            fi
-            ;;
-        windows)
-            target_os=mingw32
-            ffmpeg_args+=(--enable-schannel --enable-d3d11va --enable-dxva2)
-            required+=(CONFIG_SCHANNEL CONFIG_D3D11VA)
-            if [[ $ARCH == aarch64 ]]; then
-                ffmpeg_args+=(--toolchain=llvm)
-            fi
-            ;;
-        macos|ios)
-            target_os=darwin
-            ffmpeg_args+=("--sysroot=$SDKROOT" --enable-securetransport --enable-videotoolbox)
-            required+=(CONFIG_SECURETRANSPORT CONFIG_VIDEOTOOLBOX)
-            ;;
-        android)
-            target_os=android
-            ffmpeg_args+=(--enable-openssl --enable-version3 --enable-mediacodec --enable-jni)
-            ffmpeg_args+=("--nm=$ANDROID_TOOLCHAIN/bin/llvm-nm -g")
-            if [[ $ARCH == x86 ]]; then
-                # i386 external and inline assembly can leave text relocations in libmpv.so.
-                ffmpeg_args+=(--disable-asm)
-            fi
-            required+=(CONFIG_OPENSSL CONFIG_MEDIACODEC CONFIG_JNI)
-            ;;
-    esac
-
-    if [[ $PLATFORM == ios || $PLATFORM == android || ${#meson_machine[@]} -gt 0 ]]; then
-        ffmpeg_args+=(--enable-cross-compile)
-    fi
-
-    mkdir -p "$BUILD_ROOT/ffmpeg"
-    cd "$BUILD_ROOT/ffmpeg" || exit
-    # Linux VA-API is an intentional system dependency; all other FFmpeg packages are pinned.
-    PKG_CONFIG_LIBDIR=$pkgconfig_libdir \
-        "$SRC/ffmpeg/configure" --prefix="$PREFIX" --libdir="$PREFIX/lib" \
-        --target-os="$target_os" --arch="$ARCH" \
-        --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" \
-        "--extra-cflags=${cflags[*]}" "--extra-cxxflags=${cflags[*]}" \
-        "--extra-objcflags=${cflags[*]}" \
-        "--extra-ldflags=${ldflags[*]}" --pkg-config-flags=--static \
-        --enable-static --disable-shared --enable-pic --enable-network --enable-libdav1d \
-        --disable-autodetect --disable-programs --disable-avdevice --disable-doc --disable-debug \
-        --disable-gpl --disable-nonfree "${ffmpeg_args[@]}"
-
-    local feature
-    for feature in "${required[@]}"; do
-        if ! grep -Fxq "#define $feature 1" config.h config_components.h; then
-            printf 'FFmpeg configure did not enable %s for %s\n' "$feature" "$TARGET" >&2
-            exit 1
-        fi
-    done
-    make -j "$JOBS"
-    make install
-)
-
 build_dependencies() {
     local -a font_provider=(fontconfig directwrite coretext) ass_args=()
     local enabled_provider=none provider
 
-    export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+    # Native pkg-config on Windows separates paths with semicolons.
+    local sep=:
+    [[ $PLATFORM != windows ]] || sep=';'
+    export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig$sep$FFMPEG_SDK/lib/pkgconfig"
     if [[ $PLATFORM != linux ]]; then
         export PKG_CONFIG_LIBDIR=$PKG_CONFIG_PATH
     fi
@@ -222,10 +127,4 @@ build_dependencies() {
         -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled \
         "${ass_args[@]}"
     build_libplacebo
-    build_meson_dependency dav1d -Denable_asm=true -Denable_tools=false -Denable_tests=false
-
-    if [[ $PLATFORM == linux || $PLATFORM == android ]]; then
-        build_openssl
-    fi
-    build_ffmpeg
 }

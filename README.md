@@ -1,6 +1,6 @@
 # libmpv SDK builds
 
-Shared libmpv for Android, iOS, and Flutter desktop. FFmpeg is built into libmpv from the same source revision used by [ffmpeg-builds](https://github.com/GodTamIt/ffmpeg-builds), with playback options instead of the server encoder profile. You don't need to ship a second set of FFmpeg libraries.
+Shared libmpv for Android, iOS, and Flutter desktop. FFmpeg is linked into libmpv from the static LGPL SDK that [ffmpeg-builds](https://github.com/GodTamIt/ffmpeg-builds) releases as `sdk-<version>-r<n>`, built for playback rather than the server's encoders. You don't need to ship a second set of FFmpeg libraries.
 
 ## Use a release
 
@@ -20,7 +20,7 @@ Pin a tag such as `0.42.0-r1` rather than downloading `latest`. Check the asset 
 
 ## Build locally
 
-Install Python 3.11+, Git, Meson, Ninja, CMake, Make, NASM for x86 targets, and pkg-config. See [the build workflow](.github/workflows/build.yml) for platform packages and toolchain versions. Android uses an x86_64 Linux host with `ANDROID_NDK_HOME` set to NDK r28 or later. Apple targets require Xcode, and Windows uses MSYS2 UCRT64 (x86_64) or CLANGARM64 (arm64).
+Install Python 3.11+, Git, Meson, Ninja, CMake, Make, NASM for x86 targets, pkg-config, and zstd. See [the build workflow](.github/workflows/build.yml) for platform packages. Use the toolchains in `ffmpeg-sdk.toml`'s `[toolchain]`; the build stops if the SDK slice was built for another NDK, API level, Xcode, or deployment target. Android uses an x86_64 Linux host with `ANDROID_NDK_HOME` set to that NDK. Windows uses MSYS2 UCRT64 (x86_64) or CLANGARM64 (arm64). Linux also needs the VA-API and DRM development packages (`libva-dev`, `libdrm-dev`), since the SDK links them from the system.
 
 ```sh
 ./build.sh linux-x86_64
@@ -28,16 +28,18 @@ python3 scripts/smoke.py linux-x86_64
 python3 scripts/package.py linux-x86_64 --out out --dist dist
 ```
 
+The build downloads its slice of the pinned FFmpeg SDK and checks its SHA-256. To try an unreleased SDK, set `FFMPEG_SDK` to an unpacked `ffmpeg-sdk/` directory for the same target (from ffmpeg-builds' `sdk/build.sh`, or a `build-sdk` CI artifact).
+
 Build and smoke-check each slice listed in the table before invoking the `android`, `ios`, or `macos` package group. The two macOS builds run on native machines; copy `out/macos-*/stage` to the packaging machine, preserving symlinks. `JOBS` caps parallel compilation, and `BUILD_ROOT` overrides the per-slice `out/<target>` directory.
 
-To rebuild from a release's corresponding-source archive instead of fetching Git dependencies, extract it and run the same commands from `libmpv-corresponding-source/build`, with `SOURCE_ROOT="$PWD/../upstream"` in the build environment. Use the workflow's toolchains. Release hashes identify the files tested in CI, not the output of a byte-for-byte reproducible build.
+To rebuild from a release's corresponding-source archive instead of fetching Git dependencies, extract it and run the same commands from `libmpv-corresponding-source/build`, with `SOURCE_ROOT="$PWD/../upstream"` in the build environment. The archive's `ffmpeg-sdk/` holds the source of the FFmpeg SDK: the ffmpeg-builds scripts at the pinned SDK tag (`sdk/build.sh` rebuilds a slice), and FFmpeg and each library it links at the revision built. Use the workflow's toolchains. Release hashes identify the files tested in CI, not the output of a byte-for-byte reproducible build.
 
 ## Update and publish
 
-`versions.toml` locks each source to a stable tag and its peeled Git commit. The scheduled update workflow tests one candidate at a time on all targets. Compatible patch bumps marked `auto` can fast-forward `main` from the exact tested base; other release lines and components marked `review` open a PR after testing. Dependabot handles GitHub Actions. Review PR creation needs the repository setting that allows Actions to create pull requests; direct updates need permission to fast-forward `main`.
+`versions.toml` locks each source to a stable tag and its peeled Git commit. `ffmpeg-sdk.toml` is a copy of the pinned SDK release's `manifest.toml`: each slice's URL and SHA-256, the toolchains it was built with, and its components' sources. The update workflow also offers newer SDK releases: a new revision or FFmpeg patch release is `auto`, another FFmpeg release line `review`. The scheduled update workflow tests one candidate at a time on all targets. Compatible patch bumps marked `auto` can fast-forward `main` from the exact tested base; other release lines and components marked `review` open a PR after testing. Dependabot handles GitHub Actions. Review PR creation needs the repository setting that allows Actions to create pull requests; direct updates need permission to fast-forward `main`.
 
 Each release uses the mpv version and a new `-rN` revision, even when only a dependency changes. Publishing uses artifacts from the same CI run and never replaces a release or moves a tag. If a candidate build fails, its update branch is kept; delete the branch after fixing the problem to retry it.
 
 ## License
 
-The original build code is [LGPL-2.1-or-later](LICENSE). The binaries contain third-party code under its own terms: mpv is built with GPL features off, and FFmpeg is built under LGPLv3-or-later on Android and Linux because those builds link OpenSSL. Other targets use LGPLv2.1-or-later FFmpeg with the system's TLS backend. The release includes third-party notices and `libmpv-corresponding-source.tar.gz`. If you redistribute the libraries, keep the applicable notices, make the corresponding source available, and allow replacement of the LGPL library as required by its license.
+The original build code is [LGPL-2.1-or-later](LICENSE). The binaries contain third-party code under its own terms: mpv is built with GPL features off, and the FFmpeg SDK is LGPLv3-or-later on Android and Linux because those slices link OpenSSL. Other targets use LGPLv2.1-or-later FFmpeg with the system's TLS backend. The release includes third-party notices and `libmpv-corresponding-source.tar.gz`. If you redistribute the libraries, keep the applicable notices, make the corresponding source available, and allow replacement of the LGPL library as required by its license.

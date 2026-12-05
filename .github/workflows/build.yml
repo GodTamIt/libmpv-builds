@@ -21,7 +21,6 @@ concurrency:
 env:
   BUILD_SHA: ${{ inputs.ref || github.event.pull_request.head.sha }}
   MESON_VERSION: '1.11.0'
-  NDK_VERSION: '28.2.13676358'
 
 jobs:
   source:
@@ -104,32 +103,35 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential git nasm ninja-build pkgconf cmake perl \
+            build-essential git nasm ninja-build pkgconf cmake perl zstd \
             libfontconfig1-dev libasound2-dev libpulse-dev libva-dev libdrm-dev libdisplay-info-dev
       - name: Select Xcode and install Apple build tools
         if: runner.os == 'macOS'
         run: |
-          sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+          # The FFmpeg SDK's Xcode: its static libraries are linked with the toolchain that built them.
+          xcode=$(python3 scripts/versions.py sdk-field toolchain.xcode)
+          sudo xcode-select --switch "/Applications/Xcode_$xcode.app/Contents/Developer"
           xcodebuild -version
-          brew install git nasm ninja cmake pkgconf
+          brew install git nasm ninja cmake pkgconf zstd
       - name: Install the pinned Meson
         if: runner.os != 'Windows'
         run: |
           python3 -m venv "$RUNNER_TEMP/meson"
           "$RUNNER_TEMP/meson/bin/python" -m pip install "meson==$MESON_VERSION"
           printf '%s\n' "$RUNNER_TEMP/meson/bin" >>"$GITHUB_PATH"
-      - name: Install Android API 23 and NDK r28c
+      - name: Install the FFmpeg SDK's Android NDK
         if: matrix.group == 'android'
         run: |
-          sdkmanager --install 'platforms;android-23' "ndk;$NDK_VERSION"
-          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$NDK_VERSION" >>"$GITHUB_ENV"
-          printf 'ANDROID_NDK_ROOT=%s/ndk/%s\n' "$ANDROID_HOME" "$NDK_VERSION" >>"$GITHUB_ENV"
+          ndk=$(python3 scripts/versions.py sdk-field toolchain.android_ndk)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-$(python3 scripts/versions.py sdk-field toolchain.android_api)" "ndk;$ndk"
+          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$ndk" >>"$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s/ndk/%s\n' "$ANDROID_HOME" "$ndk" >>"$GITHUB_ENV"
       - if: runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: ${{ matrix.msystem }}
           update: true
-          install: git make
+          install: git make zstd
           pacboy: ${{ matrix.toolchain }} python:p meson:p ninja:p cmake:p pkgconf:p
       - name: Build and smoke-test Unix slices
         if: runner.os != 'Windows'
@@ -188,7 +190,8 @@ jobs:
       - name: Package the two native builds
         shell: bash
         run: |
-          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          DEVELOPER_DIR="/Applications/Xcode_$(python3 scripts/versions.py sdk-field toolchain.xcode).app/Contents/Developer"
+          export DEVELOPER_DIR
           mkdir -p out
           for target in macos-arm64 macos-x86_64; do
             tar -xzf "stages/$target-stage.tar.gz" -C out

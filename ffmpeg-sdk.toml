@@ -1,0 +1,100 @@
+# What this SDK release built, for consumers to pin: copy it, and fetch each
+# archive by its url, checking its sha256. Link it with the toolchains below.
+version = "9.0.3"
+revision = 1
+tag = "sdk-9.0.3-r1"
+commit = "76c070aa057b590b75343e848f8b98b03c496572"
+inputs = "a2d91476947cd141fb88ea2ec387113d2ef0770150d9f4414486527452264d5e"
+source = "https://github.com/GodTamIt/ffmpeg-builds/tree/sdk-9.0.3-r1"
+
+[toolchain]
+android_ndk = "28.2.13676358"
+android_api = 23
+xcode = "16.4"
+ios_min = "15.0"
+macos_min = "11.0"
+meson = "1.11.0"
+linux_libva = "2.14.0"
+
+[targets.linux-x86_64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-linux-x86_64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.linux-arm64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-linux-arm64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.windows-x86_64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-windows-x86_64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.windows-arm64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-windows-arm64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.android-arm64-v8a]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-arm64-v8a.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.android-armeabi-v7a]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-armeabi-v7a.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.android-x86]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-x86.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.android-x86_64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-x86_64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.ios-arm64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-ios-arm64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.ios-simulator-arm64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-ios-simulator-arm64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.ios-simulator-x86_64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-ios-simulator-x86_64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.macos-arm64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-macos-arm64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[targets.macos-x86_64]
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-macos-x86_64.tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[components.ffmpeg]
+repo = "https://github.com/FFmpeg/FFmpeg.git"
+commit = "76c070aa057b590b75343e848f8b98b03c496572"
+
+[components.dav1d]
+repo = "https://code.videolan.org/videolan/dav1d.git"
+commit = "6c7bee685677fd997a431302be4fea8ea4017606"
+
+[components.openssl]
+repo = "https://github.com/openssl/openssl.git"
+commit = "openssl-3.6.5"
+
+[components.libxml2]
+repo = "https://github.com/GNOME/libxml2.git"
+commit = "96498992efa48d52b0e8b83058bd88dbdaf153c1"
+
+[components.zlib]
+repo = "https://github.com/madler/zlib.git"
+commit = "da607da739fa6047df13e66a2af6b8bec7c2a498"
+
+[components.libiconv]
+repo = "https://git.savannah.gnu.org/git/libiconv.git"
+commit = "baaba39736e3b498e1597bf0e5e899b1f753fb01"
+repo2 = "https://git.savannah.gnu.org/git/gnulib.git"
+commit2 = "5df606bbd0ef54a8f150c3303c870b9381a661f0"
+
+[components.ffnvcodec]
+repo = "https://github.com/FFmpeg/nv-codec-headers.git"
+commit = "7c8e7fc751f803c672b42c37d9199c8a4f98b327"
+

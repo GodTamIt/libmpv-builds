@@ -1,4 +1,5 @@
-# Keep FFmpeg on the same source revision as GodTamIt/ffmpeg-builds when practical.
+# FFmpeg, and what it links (dav1d, OpenSSL and the like), isn't built here: it's
+# the prebuilt static SDK of GodTamIt/ffmpeg-builds, pinned in ffmpeg-sdk.toml.
 # Patch releases on the pinned major.minor line are eligible for auto updates.
 # Other release lines, or any component marked review, require a pull request.
 
@@ -10,21 +11,7 @@ version = "0.42.0"
 commit = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
 mode = "review"
 
-[ffmpeg]
-repo = "https://github.com/FFmpeg/FFmpeg.git"
-tag_prefix = "n"
-tag = "n9.0.3"
-version = "9.0.3"
-commit = "76c070aa057b590b75343e848f8b98b03c496572"
-mode = "auto"
 
-[dav1d]
-repo = "https://github.com/videolan/dav1d.git"
-tag_prefix = ""
-tag = "1.5.5"
-version = "1.5.5"
-commit = "6c7bee685677fd997a431302be4fea8ea4017606"
-mode = "auto"
 
 [libplacebo]
 repo = "https://github.com/haasn/libplacebo.git"
@@ -66,12 +53,4 @@ tag_prefix = "v"
 tag = "v1.0.18"
 version = "1.0.18"
 commit = "15393e4937aa95bcf865d92143735746aeb654fa"
-mode = "auto"
-
-[openssl]
-repo = "https://github.com/openssl/openssl.git"
-tag_prefix = "openssl-"
-tag = "openssl-3.5.10"
-version = "3.5.10"
-commit = "938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
 mode = "auto"

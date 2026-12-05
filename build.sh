@@ -24,7 +24,7 @@ if [[ -n ${SOURCE_ROOT:-} ]]; then
         SRC=$(cygpath -m "$SRC")
     fi
     [[ $BUILD_ROOT/ != "$SRC/"* ]] || build_error 'BUILD_ROOT must be outside SOURCE_ROOT'
-    for tree in mpv ffmpeg dav1d libplacebo libass freetype harfbuzz fribidi openssl; do
+    for tree in mpv libplacebo libass freetype harfbuzz fribidi; do
         [[ -d $SRC/$tree ]] || build_error "missing source tree: $SRC/$tree"
     done
 else
@@ -32,6 +32,7 @@ else
 fi
 
 cd -- "$REPO"
+fetch_ffmpeg_sdk
 
 # shellcheck source=scripts/dependencies.sh
 source "$REPO/scripts/dependencies.sh"
@@ -40,5 +41,5 @@ build_dependencies
 # shellcheck source=scripts/mpv.sh
 source "$REPO/scripts/mpv.sh"
 build_mpv
-python3 "$REPO/scripts/versions.py" notices "$SRC" "$STAGE/share/licenses"
+python3 "$REPO/scripts/versions.py" notices "$SRC" "$FFMPEG_SDK" "$STAGE/share/licenses"
 printf 'Staged %s in %s\n' "$TARGET" "$STAGE"

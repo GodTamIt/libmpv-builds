@@ -156,7 +156,10 @@ setup_windows() {
         AR=${AR:-ar}
         RANLIB=${RANLIB:-ranlib}
         STRIP=${STRIP:-strip}
-        ldflags=(-static-libgcc)
+        # MSYS2's GCC threads with winpthreads, which its runtime and libstdc++
+        # would otherwise load as a DLL beside libmpv. Windows' own libraries
+        # are import archives, so -static leaves only those dynamic.
+        ldflags=(-static-libgcc -static)
     fi
     require_tool "$CC"
     triple=$("$CC" -dumpmachine)

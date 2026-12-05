@@ -140,5 +140,10 @@ build_mpv() (
         -Dauto_features=disabled -Dlua=disabled -Dgl=enabled -Dplain-gl=enabled \
         "${options[@]}"
     meson compile -C "$build_dir" -j "$JOBS"
-    meson install -C "$build_dir" --no-rebuild
+    # Static dependencies bring their debug info along: unstripped, an
+    # Android libmpv.so is nearly four times its size. Apple keeps debug info out of the
+    # linked dylib already, and strip would take its exports' local symbols.
+    local -a install_args=()
+    [[ $PLATFORM == macos || $PLATFORM == ios ]] || install_args+=(--strip)
+    meson install -C "$build_dir" --no-rebuild "${install_args[@]}"
 )

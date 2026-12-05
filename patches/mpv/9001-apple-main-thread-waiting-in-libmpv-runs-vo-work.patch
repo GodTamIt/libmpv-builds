@@ -1,0 +1,304 @@
+From: Christopher Tam <ohgodtamit@gmail.com>
+Subject: [PATCH] apple: a main thread waiting in libmpv runs what the VO waits for
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+vo_avfoundation goes to the main thread synchronously to set up, to read
+the display layer's geometry after a resize, to recover the layer and to
+tear down. An embedder that calls libmpv from the main thread deadlocks
+with that whenever the call waits for the core while the core waits for
+the VO: Flutter 3.47 runs Dart on the iOS main thread and no longer lets
+an app opt out (FLTEnableMergedPlatformUIThread=false aborts), and
+media_kit calls mpv_get_property, mpv_set_property and mpv_command
+synchronously from Dart. Rotating the device or animating the picture's
+size while seeking is enough: the core waits in vo_control(VOCTRL_RESET)
+for a VO thread that waits for the main thread, which waits for the core.
+
+The VO's trips now go through mp_main_thread_run(). It still queues the
+work on the main queue, and also lists it, and a main thread waiting
+inside the dispatch queue (mp_dispatch_lock, mp_dispatch_run) runs the
+listed work itself, looking every millisecond. Whichever runs it first
+wins. mpv_terminate_destroy() on the main thread joins the core through
+mp_main_thread_join(), which does the same while the VO uninitializes.
+
+Other threads and other platforms behave as before.
+---
+diff --git a/misc/dispatch.c b/misc/dispatch.c
+index 5467b7e..6371eb6 100644
+--- a/misc/dispatch.c
++++ b/misc/dispatch.c
+@@ -24,6 +24,12 @@
+ 
+ #include "dispatch.h"
+ 
++#ifdef __APPLE__
++#include <dispatch/dispatch.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#endif
++
+ struct mp_dispatch_queue {
+     struct mp_dispatch_item *head, *tail;
+     mp_mutex lock;
+@@ -60,6 +66,162 @@ struct mp_dispatch_item {
+     struct mp_dispatch_item *next;
+ };
+ 
++#ifdef __APPLE__
++// Work another thread waits for the main thread to run. Whichever comes first
++// runs it: the main queue, or the main thread waiting inside libmpv
++// (main_thread_pump). The list, the main queue's callback and the waiter each
++// hold a reference.
++struct main_item {
++    mp_dispatch_fn fn;
++    void *fn_data;
++    atomic_bool claimed;
++    atomic_int refs;
++    dispatch_semaphore_t done;
++    struct main_item *next;
++};
++
++static mp_static_mutex main_items_lock = MP_STATIC_MUTEX_INITIALIZER;
++static struct main_item *main_items;
++
++static void main_item_unref(struct main_item *item)
++{
++    if (atomic_fetch_sub(&item->refs, 1) == 1) {
++        dispatch_release(item->done);
++        talloc_free(item);
++    }
++}
++
++static void main_item_run(struct main_item *item)
++{
++    if (!atomic_exchange(&item->claimed, true)) {
++        item->fn(item->fn_data);
++        dispatch_semaphore_signal(item->done);
++    }
++}
++
++static void main_item_from_queue(void *p)
++{
++    struct main_item *item = p;
++    bool listed = false;
++    mp_mutex_lock(&main_items_lock);
++    for (struct main_item **cur = &main_items; *cur; cur = &(*cur)->next) {
++        if (*cur == item) {
++            *cur = item->next;
++            listed = true;
++            break;
++        }
++    }
++    mp_mutex_unlock(&main_items_lock);
++    main_item_run(item);
++    if (listed)
++        main_item_unref(item);
++    main_item_unref(item);
++}
++
++// Run everything the main thread owes. Main thread only.
++static void main_thread_pump(void)
++{
++    mp_mutex_lock(&main_items_lock);
++    struct main_item *items = main_items;
++    main_items = NULL;
++    mp_mutex_unlock(&main_items_lock);
++    // Oldest first: they were pushed at the head.
++    struct main_item *ordered = NULL;
++    while (items) {
++        struct main_item *next = items->next;
++        items->next = ordered;
++        ordered = items;
++        items = next;
++    }
++    while (ordered) {
++        struct main_item *next = ordered->next;
++        main_item_run(ordered);
++        main_item_unref(ordered);
++        ordered = next;
++    }
++}
++
++void mp_main_thread_run(mp_dispatch_fn fn, void *fn_data)
++{
++    if (pthread_main_np()) {
++        fn(fn_data);
++        return;
++    }
++    struct main_item *item = talloc_zero(NULL, struct main_item);
++    item->fn = fn;
++    item->fn_data = fn_data;
++    atomic_init(&item->claimed, false);
++    atomic_init(&item->refs, 3);
++    item->done = dispatch_semaphore_create(0);
++    mp_mutex_lock(&main_items_lock);
++    item->next = main_items;
++    main_items = item;
++    mp_mutex_unlock(&main_items_lock);
++    dispatch_async_f(dispatch_get_main_queue(), item, main_item_from_queue);
++    dispatch_semaphore_wait(item->done, DISPATCH_TIME_FOREVER);
++    main_item_unref(item);
++}
++
++// How long the main thread waits inside libmpv before it looks for work it
++// owes again. Other threads aren't kept waiting longer than this.
++#define MAIN_THREAD_POLL_NS MP_TIME_MS_TO_NS(1)
++
++struct main_join {
++    mp_thread thread;
++    atomic_bool done;
++};
++
++static void main_join_fn(void *p)
++{
++    struct main_join *join = p;
++    mp_thread_join(join->thread);
++    atomic_store(&join->done, true);
++}
++
++void mp_main_thread_join(mp_thread thread)
++{
++    if (!pthread_main_np()) {
++        mp_thread_join(thread);
++        return;
++    }
++    struct main_join join = {.thread = thread};
++    atomic_init(&join.done, false);
++    dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
++                     &join, main_join_fn);
++    while (!atomic_load(&join.done)) {
++        main_thread_pump();
++        mp_sleep_ns(MAIN_THREAD_POLL_NS);
++    }
++}
++#else
++void mp_main_thread_run(mp_dispatch_fn fn, void *fn_data)
++{
++    fn(fn_data);
++}
++
++void mp_main_thread_join(mp_thread thread)
++{
++    mp_thread_join(thread);
++}
++#endif
++
++// mp_cond_wait() on the queue, except that the main thread on Apple platforms
++// keeps running the work other threads wait for it to do. Callers recheck
++// their condition after it returns, as after any wait.
++static void queue_wait(struct mp_dispatch_queue *queue)
++{
++#ifdef __APPLE__
++    if (pthread_main_np()) {
++        mp_mutex_unlock(&queue->lock);
++        main_thread_pump();
++        mp_mutex_lock(&queue->lock);
++        mp_cond_timedwait(&queue->cond, &queue->lock, MAIN_THREAD_POLL_NS);
++        return;
++    }
++#endif
++    mp_cond_wait(&queue->cond, &queue->lock);
++}
++
+ static void queue_dtor(void *p)
+ {
+     struct mp_dispatch_queue *queue = p;
+@@ -249,7 +411,7 @@ void mp_dispatch_run(struct mp_dispatch_queue *queue,
+ 
+     mp_mutex_lock(&queue->lock);
+     while (!item.completed)
+-        mp_cond_wait(&queue->cond, &queue->lock);
++        queue_wait(queue);
+     mp_mutex_unlock(&queue->lock);
+ }
+ 
+@@ -383,11 +545,11 @@ void mp_dispatch_lock(struct mp_dispatch_queue *queue)
+         mp_mutex_lock(&queue->lock);
+         if (queue->in_process)
+             break;
+-        mp_cond_wait(&queue->cond, &queue->lock);
++        queue_wait(queue);
+     }
+     // Wait until we can get the lock.
+     while (!queue->in_process || queue->locked)
+-        mp_cond_wait(&queue->cond, &queue->lock);
++        queue_wait(queue);
+     // "Lock".
+     mp_assert(queue->lock_requests);
+     mp_assert(!queue->locked);
+diff --git a/misc/dispatch.h b/misc/dispatch.h
+index fbf8260..ed3f2e8 100644
+--- a/misc/dispatch.h
++++ b/misc/dispatch.h
+@@ -3,6 +3,8 @@
+ 
+ #include <stdint.h>
+ 
++#include "osdep/threads.h"
++
+ typedef void (*mp_dispatch_fn)(void *data);
+ struct mp_dispatch_queue;
+ 
+@@ -29,4 +31,15 @@ void mp_dispatch_adjust_timeout(struct mp_dispatch_queue *queue, int64_t until);
+ void mp_dispatch_lock(struct mp_dispatch_queue *queue);
+ void mp_dispatch_unlock(struct mp_dispatch_queue *queue);
+ 
++// Apple platforms: run fn(fn_data) on the main thread and wait for it. A main
++// thread that is itself waiting inside libmpv (a client calling the API from
++// the main thread, as Flutter's Dart does) runs it from there, so the wait for
++// the main thread can't deadlock with the main thread's wait for the core.
++// Elsewhere, and on the main thread, it calls fn directly.
++void mp_main_thread_run(mp_dispatch_fn fn, void *fn_data);
++// mp_thread_join(), running mp_main_thread_run() work meanwhile when called on
++// the main thread: a joined thread may wait for the main thread on its way out.
++void mp_main_thread_join(mp_thread thread);
++
++
+ #endif
+diff --git a/player/client.c b/player/client.c
+index b951241..ed24173 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -523,7 +523,7 @@ static void mp_destroy_client(mpv_handle *ctx, bool terminate)
+         mp_wakeup_core(mpctx);
+ 
+         // Blocking wait for all clients and core thread to terminate.
+-        mp_thread_join(mpctx->core_thread);
++        mp_main_thread_join(mpctx->core_thread);
+ 
+         mp_destroy(mpctx);
+     }
+diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
+index 5bcad60..8f08496 100644
+--- a/video/out/vo_avfoundation.m
++++ b/video/out/vo_avfoundation.m
+@@ -29,6 +29,7 @@
+ #include <libavutil/hwcontext_videotoolbox.h>
+ #include <libavutil/pixfmt.h>
+ #include "common/common.h"
++#include "misc/dispatch.h"
+ #include "options/m_config.h"
+ #include "options/m_option.h"
+ #include "osdep/timer.h"
+@@ -2176,13 +2177,16 @@ static void report_presentation_diagnostics(struct vo *vo)
+     p->diag_drift_peak_ns = 0;
+ }
+ 
++static void run_main_block(void *block)
++{
++    ((dispatch_block_t)block)();
++}
++
++// Through mp_main_thread_run rather than dispatch_sync: an embedder whose main
++// thread calls libmpv (Flutter's Dart) would otherwise deadlock with this.
+ static void dispatch_main_sync_safe(dispatch_block_t block)
+ {
+-    if ([NSThread isMainThread]) {
+-        block();
+-    } else {
+-        dispatch_sync(dispatch_get_main_queue(), block);
+-    }
++    mp_main_thread_run(run_main_block, (void *)block);
+ }
+ 
+ static AVBufferRef *create_videotoolbox_device_ref(struct vo *vo)

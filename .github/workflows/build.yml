@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+name: build
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: Full commit SHA to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUILD_SHA: ${{ inputs.ref || github.event.pull_request.head.sha }}
+  MESON_VERSION: '1.11.0'
+  NDK_VERSION: '28.2.13676358'
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+      - name: Test the build scripts and archive their sources
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+          python3 -m unittest discover -s tests
+          mkdir -p dist
+          python3 scripts/versions.py source dist/libmpv-corresponding-source.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libmpv-${{ env.BUILD_SHA }}-source
+          path: dist/libmpv-corresponding-source.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  slices:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            group: linux-x86_64
+            targets: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            group: linux-arm64
+            targets: linux-arm64
+          - runner: ubuntu-24.04
+            group: android
+            targets: android-arm64-v8a android-armeabi-v7a android-x86 android-x86_64
+          - runner: macos-15
+            group: ios
+            targets: ios-arm64 ios-simulator-arm64 ios-simulator-x86_64
+          - runner: macos-15
+            group: macos
+            targets: macos-arm64
+          - runner: macos-15-intel
+            group: macos
+            targets: macos-x86_64
+          - runner: windows-2025
+            group: windows-x86_64
+            targets: windows-x86_64
+            msystem: UCRT64
+            toolchain: gcc:p binutils:p nasm:p llvm-tools:p lld:p
+          - runner: windows-11-arm
+            group: windows-arm64
+            targets: windows-arm64
+            msystem: CLANGARM64
+            toolchain: clang:p llvm:p llvm-tools:p lld:p
+    name: ${{ matrix.targets }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    env:
+      GROUP: ${{ matrix.group }}
+      TARGETS: ${{ matrix.targets }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+      - name: Verify checkout
+        run: test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+      - name: Install Linux tools and headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git nasm ninja-build pkgconf cmake perl \
+            libfontconfig1-dev libasound2-dev libpulse-dev libva-dev libdrm-dev libdisplay-info-dev
+      - name: Select Xcode and install Apple build tools
+        if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          brew install git nasm ninja cmake pkgconf
+      - name: Install the pinned Meson
+        if: runner.os != 'Windows'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/python" -m pip install "meson==$MESON_VERSION"
+          printf '%s\n' "$RUNNER_TEMP/meson/bin" >>"$GITHUB_PATH"
+      - name: Install Android API 23 and NDK r28c
+        if: matrix.group == 'android'
+        run: |
+          sdkmanager --install 'platforms;android-23' "ndk;$NDK_VERSION"
+          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$NDK_VERSION" >>"$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s/ndk/%s\n' "$ANDROID_HOME" "$NDK_VERSION" >>"$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: git make
+          pacboy: ${{ matrix.toolchain }} python:p meson:p ninja:p cmake:p pkgconf:p
+      - name: Build and smoke-test Unix slices
+        if: runner.os != 'Windows'
+        run: |
+          for target in $TARGETS; do
+            ./build.sh "$target"
+            python3 scripts/smoke.py "$target"
+          done
+      - name: Build and smoke-test Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          ./build.sh "$TARGETS"
+          python3 scripts/smoke.py "$TARGETS"
+          python3 scripts/package.py "$GROUP" --out out --dist dist
+      - name: Package Linux or mobile
+        if: runner.os != 'Windows' && matrix.group != 'macos'
+        run: python3 scripts/package.py "$GROUP" --out out --dist dist
+      - name: Archive the macOS stage
+        if: matrix.group == 'macos'
+        run: tar -czf "$TARGETS-stage.tar.gz" -C out "$TARGETS/stage"
+      - if: matrix.group == 'macos'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-${{ env.BUILD_SHA }}-${{ matrix.targets }}
+          path: ${{ matrix.targets }}-stage.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      - if: matrix.group != 'macos'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libmpv-${{ env.BUILD_SHA }}-${{ matrix.group }}
+          path: dist/libmpv-*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  macos:
+    needs: slices
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+      - name: Verify checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: stage-${{ env.BUILD_SHA }}-macos-*
+          path: stages
+          merge-multiple: true
+      - name: Package the two native builds
+        shell: bash
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          mkdir -p out
+          for target in macos-arm64 macos-x86_64; do
+            tar -xzf "stages/$target-stage.tar.gz" -C out
+          done
+          python3 scripts/package.py macos --out out --dist dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libmpv-${{ env.BUILD_SHA }}-macos
+          path: dist/libmpv-macos.zip
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true

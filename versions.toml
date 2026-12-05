@@ -1,0 +1,77 @@
+# Keep FFmpeg on the same source revision as GodTamIt/ffmpeg-builds when practical.
+# Patch releases on the pinned major.minor line are eligible for auto updates.
+# Other release lines, or any component marked review, require a pull request.
+
+[mpv]
+repo = "https://github.com/mpv-player/mpv.git"
+tag_prefix = "v"
+tag = "v0.42.0"
+version = "0.42.0"
+commit = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
+mode = "review"
+
+[ffmpeg]
+repo = "https://github.com/FFmpeg/FFmpeg.git"
+tag_prefix = "n"
+tag = "n9.0.3"
+version = "9.0.3"
+commit = "76c070aa057b590b75343e848f8b98b03c496572"
+mode = "auto"
+
+[dav1d]
+repo = "https://github.com/videolan/dav1d.git"
+tag_prefix = ""
+tag = "1.5.5"
+version = "1.5.5"
+commit = "6c7bee685677fd997a431302be4fea8ea4017606"
+mode = "auto"
+
+[libplacebo]
+repo = "https://github.com/haasn/libplacebo.git"
+tag_prefix = "v"
+tag = "v7.387.0"
+version = "7.387.0"
+commit = "275f7dea27924cdd34ab2e6c20e448b6bc4fab65"
+mode = "review"
+submodules = true
+
+[libass]
+repo = "https://github.com/libass/libass.git"
+tag_prefix = ""
+tag = "0.17.5"
+version = "0.17.5"
+commit = "4a05d8127f525943ebf45fdc6497c9e665947f0d"
+mode = "auto"
+
+[freetype]
+repo = "https://github.com/freetype/freetype.git"
+tag_prefix = "VER-"
+tag_separator = "-"
+tag = "VER-2-14-3"
+version = "2.14.3"
+commit = "0a0221a1347e2f1e07c395263540026e9a0aa7c7"
+mode = "auto"
+
+[harfbuzz]
+repo = "https://github.com/harfbuzz/harfbuzz.git"
+tag_prefix = ""
+tag = "15.2.0"
+version = "15.2.0"
+commit = "ed51d202cfd0c29372d3ee056eb0dc715688a410"
+mode = "auto"
+
+[fribidi]
+repo = "https://github.com/fribidi/fribidi.git"
+tag_prefix = "v"
+tag = "v1.0.18"
+version = "1.0.18"
+commit = "15393e4937aa95bcf865d92143735746aeb654fa"
+mode = "auto"
+
+[openssl]
+repo = "https://github.com/openssl/openssl.git"
+tag_prefix = "openssl-"
+tag = "openssl-3.5.10"
+version = "3.5.10"
+commit = "938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
+mode = "auto"

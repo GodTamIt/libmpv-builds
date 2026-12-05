@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+name: update
+
+on:
+  schedule:
+    - cron: '31 4 * * *'
+  workflow_dispatch:
+    inputs:
+      name:
+        description: Limit the scan to this component
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-update
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      base: ${{ steps.candidate.outputs.base }}
+      sha: ${{ steps.candidate.outputs.sha }}
+      branch: ${{ steps.candidate.outputs.branch }}
+      name: ${{ steps.candidate.outputs.name }}
+      mode: ${{ steps.candidate.outputs.mode }}
+      from: ${{ steps.candidate.outputs.from }}
+      to: ${{ steps.candidate.outputs.to }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - name: Pin the first untried candidate
+        id: candidate
+        shell: bash
+        env:
+          COMPONENT: ${{ inputs.name }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          args=()
+          if [[ -n $COMPONENT ]]; then
+            [[ $COMPONENT =~ ^[a-z0-9][a-z0-9_-]*$ ]]
+            args+=(--name "$COMPONENT")
+          fi
+          candidates="$RUNNER_TEMP/candidates.json"
+          python3 scripts/versions.py updates "${args[@]}" >"$candidates"
+          tried=$(git ls-remote --heads origin 'refs/heads/update/*' | cut -f2)
+          update=$(jq -c --arg tried "$tried" 'first(.[]
+            | ("refs/heads/update/\(.name)-\(.to)") as $ref
+            | select(($tried | split("\n") | index($ref)) == null)) // empty' "$candidates")
+          if [[ -z $update ]]; then
+            printf 'No untried dependency updates.\n' >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          name=$(jq -er '.name' <<<"$update")
+          mode=$(jq -er '.mode' <<<"$update")
+          from=$(jq -er '.from' <<<"$update")
+          to=$(jq -er '.to' <<<"$update")
+          tag=$(jq -er '.tag' <<<"$update")
+          commit=$(jq -er '.commit' <<<"$update")
+          [[ $name =~ ^[a-z0-9][a-z0-9_-]*$ && $mode =~ ^(auto|review)$ ]]
+          [[ $from =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ && $to =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]
+          [[ $tag != -* && $commit =~ ^[0-9a-f]{40}$ ]]
+          git check-ref-format "refs/tags/$tag"
+          branch="update/$name-$to"
+          git check-ref-format "refs/heads/$branch"
+          base=$(git rev-parse HEAD)
+          python3 scripts/versions.py apply "$name" "$tag" "$commit"
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -am "$name: $from to $to"
+          sha=$(git rev-parse HEAD)
+          git push origin "$sha:refs/heads/$branch"
+          printf 'base=%s\nsha=%s\nbranch=%s\nname=%s\nmode=%s\nfrom=%s\nto=%s\n' \
+            "$base" "$sha" "$branch" "$name" "$mode" "$from" "$to" >>"$GITHUB_OUTPUT"
+          printf '%s: %s → %s (%s) at %s.\n' "$name" "$from" "$to" "$mode" "$sha" >>"$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.sha != ''
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  land:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.mode == 'auto'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      BASE: ${{ needs.prepare.outputs.base }}
+      BUILD_SHA: ${{ needs.prepare.outputs.sha }}
+      BRANCH: ${{ needs.prepare.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+      - name: Fast-forward main only from the tested base
+        shell: bash
+        run: |
+          git fetch --no-tags origin "refs/heads/$BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$BUILD_SHA"
+          test "$(git rev-list --parents -n 1 "$BUILD_SHA")" = "$BUILD_SHA $BASE"
+          hooks=$(mktemp -d "$RUNNER_TEMP/push-hooks.XXXXXX")
+          # Check the old SHA negotiated by push itself, not an earlier view of main.
+          # shellcheck disable=SC2016
+          printf '%s\n' '#!/bin/sh' \
+            'read -r local_ref local_sha remote_ref remote_sha || exit 1' \
+            'test "$local_sha" = "$BUILD_SHA" && test "$remote_ref" = refs/heads/main && test "$remote_sha" = "$BASE"' \
+            >"$hooks/pre-push"
+          chmod +x "$hooks/pre-push"
+          if ! git -c core.hooksPath="$hooks" push origin "$BUILD_SHA:refs/heads/main"; then
+            printf 'Could not advance main from %s. Kept %s for inspection.\n' "$BASE" "$BRANCH" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  publish:
+    needs: [prepare, land]
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  review:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.mode == 'review'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open a PR for the tested candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          BUILD_SHA: ${{ needs.prepare.outputs.sha }}
+          COMPONENT: ${{ needs.prepare.outputs.name }}
+          FROM: ${{ needs.prepare.outputs.from }}
+          TO: ${{ needs.prepare.outputs.to }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha')
+          test "$tip" = "$BUILD_SHA"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "$COMPONENT: $TO" \
+            --body "Updates $COMPONENT from $FROM to $TO. All slices passed at $BUILD_SHA: $run_url"
+
+  retain:
+    needs: [prepare, build]
+    if: always() && needs.prepare.outputs.branch != '' && (needs.build.result == 'failure' || needs.build.result == 'cancelled')
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Record the skipped candidate
+        env:
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+        run: printf 'Kept %s after an unsuccessful build. Delete that branch to retry the candidate.\n' "$BRANCH" >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,43 @@
+# libmpv SDK builds
+
+Shared libmpv for Android, iOS, and Flutter desktop. FFmpeg is built into libmpv from the same source revision used by [ffmpeg-builds](https://github.com/GodTamIt/ffmpeg-builds), with playback options instead of the server encoder profile. You don't need to ship a second set of FFmpeg libraries.
+
+## Use a release
+
+Pin a tag such as `0.42.0-r1` rather than downloading `latest`. Check the asset SHA-256 against the release's `SHA256SUMS` or `manifest.toml`, which also records exactly which inputs were built.
+
+| Asset | What to use |
+|---|---|
+| `libmpv-android.aar` | Android API 23+, with `libmpv.so` for arm64-v8a, armeabi-v7a, x86, and x86_64. All four ELF slices use 16 KiB load alignment. |
+| `libmpv-ios.zip` | `Mpv.xcframework` for iOS 15+, with arm64 device and arm64/x86_64 simulator slices. |
+| `libmpv-macos.zip` | Universal `Mpv.xcframework` for Apple Silicon and Intel, macOS 11+. |
+| `libmpv-windows-{x86_64,arm64}.zip` | DLL and headers, plus the import library. Put the DLL beside the Flutter executable. |
+| `libmpv-linux-{x86_64,arm64}.tar.gz` | `lib/` and `include/`, built on Ubuntu 24.04. Keep the `libmpv.so.2` symlink. The host supplies glibc, libstdc++, Fontconfig, ALSA, PulseAudio, and the VA-API/DRM runtime. |
+
+- **Android:** Add the local AAR as a Gradle dependency, or take `jni/<ABI>/libmpv.so` from it for your app's `jniLibs/<ABI>/`. With media_kit, replace its bundled `libmpv.so`, not its Android plugin or `libmediakitandroidhelper.so`. The AAR exports the JNI entry point media_kit uses to give FFmpeg the Java VM. Supply a subtitle font directory on Android if your app needs libass to load fonts outside of media attachments. For a 16 KiB APK, use Android Gradle Plugin 8.5.1 or later and check the other bundled native libraries too.
+- **iOS and macOS:** Unzip and embed and sign `Mpv.xcframework`, or point your package's `Mpv` binary target at it. The app loads `Mpv.framework/Mpv`. Remove the original native frameworks when using this one; don't link two implementations of libmpv. The iOS build includes the AVFoundation video output for a host `AVSampleBufferDisplayLayer`; it does not include a spatial-audio renderer.
+- **Linux:** Point `PKG_CONFIG_PATH` at the extracted `lib/pkgconfig` if the plugin builds against this SDK, and arrange for the app loader to find `libmpv.so.2`. A system libmpv is still an option. **Windows:** Keep media_kit's separate ANGLE dependencies if using its OpenGL renderer; this SDK doesn't include them.
+
+## Build locally
+
+Install Python 3.11+, Git, Meson, Ninja, CMake, Make, NASM for x86 targets, and pkg-config. See [the build workflow](.github/workflows/build.yml) for platform packages and toolchain versions. Android uses an x86_64 Linux host with `ANDROID_NDK_HOME` set to NDK r28 or later. Apple targets require Xcode, and Windows uses MSYS2 UCRT64 (x86_64) or CLANGARM64 (arm64).
+
+```sh
+./build.sh linux-x86_64
+python3 scripts/smoke.py linux-x86_64
+python3 scripts/package.py linux-x86_64 --out out --dist dist
+```
+
+Build and smoke-check each slice listed in the table before invoking the `android`, `ios`, or `macos` package group. The two macOS builds run on native machines; copy `out/macos-*/stage` to the packaging machine, preserving symlinks. `JOBS` caps parallel compilation, and `BUILD_ROOT` overrides the per-slice `out/<target>` directory.
+
+To rebuild from a release's corresponding-source archive instead of fetching Git dependencies, extract it and run the same commands from `libmpv-corresponding-source/build`, with `SOURCE_ROOT="$PWD/../upstream"` in the build environment. Use the workflow's toolchains. Release hashes identify the files tested in CI, not the output of a byte-for-byte reproducible build.
+
+## Update and publish
+
+`versions.toml` locks each source to a stable tag and its peeled Git commit. The scheduled update workflow tests one candidate at a time on all targets. Compatible patch bumps marked `auto` can fast-forward `main` from the exact tested base; other release lines and components marked `review` open a PR after testing. Dependabot handles GitHub Actions. Review PR creation needs the repository setting that allows Actions to create pull requests; direct updates need permission to fast-forward `main`.
+
+Each release uses the mpv version and a new `-rN` revision, even when only a dependency changes. Publishing uses artifacts from the same CI run and never replaces a release or moves a tag. If a candidate build fails, its update branch is kept; delete the branch after fixing the problem to retry it.
+
+## License
+
+The original build code is [LGPL-2.1-or-later](LICENSE). The binaries contain third-party code under its own terms: mpv is built with GPL features off, and FFmpeg is built under LGPLv3-or-later on Android and Linux because those builds link OpenSSL. Other targets use LGPLv2.1-or-later FFmpeg with the system's TLS backend. The release includes third-party notices and `libmpv-corresponding-source.tar.gz`. If you redistribute the libraries, keep the applicable notices, make the corresponding source available, and allow replacement of the LGPL library as required by its license.

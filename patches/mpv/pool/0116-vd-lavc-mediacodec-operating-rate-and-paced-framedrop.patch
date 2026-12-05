@@ -1,0 +1,256 @@
+diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
+index 78b9cf56a9..03df7875d3 100644
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -150,6 +150,10 @@ const struct m_sub_options dec_wrapper_conf = {
+     },
+ };
+ 
++// Floor between two decoder-shed lines: a device shedding steadily writes
++// a bounded share of a diagnostic log.
++#define DECODER_SHED_LOG_NS MP_TIME_S_TO_NS(5)
++
+ struct priv {
+     struct mp_log *log;
+     struct sh_stream *header;
+@@ -191,6 +195,15 @@ struct priv {
+     int has_broken_decoded_pts;
+ 
+     int packets_without_output; // number packets sent without frame received
++    // Drops a decoder counts itself (VDCTRL_GET_FRAMEDROP_STATS); -1 while
++    // the decoder has not answered, which keeps the packet heuristic.
++    int64_t decoder_drops_seen;
++    // A decoder shed logs at trace level under ffmpeg/video, which a
++    // diagnostic log holds at warn; this line is the only visible record of
++    // one. At most one line per DECODER_SHED_LOG_NS, carrying every shed
++    // since the previous line.
++    int shed_unlogged;
++    int64_t shed_logged_ns;
+ 
+     // Final PTS of previously decoded frame
+     double pts;
+@@ -234,7 +247,8 @@ struct priv {
+     bool attached_picture;
+     bool pts_reset;
+     int attempt_framedrops; // try dropping this many frames
+-    int dropped_frames; // total frames _probably_ dropped
++    int dropped_frames; // total frames dropped: exact from a decoder that
++                        // counts its own, else probably
+     int extra_hw_frames; // extra surfaces retained outside the decoder
+ 
+     // --- Decoder group.
+@@ -345,6 +359,7 @@ static void decf_reset(struct mp_filter *f)
+     p->pts_reset = false;
+     p->attempt_framedrops = 0;
+     p->dropped_frames = 0;
++    p->decoder_drops_seen = -1;
+     mp_mutex_unlock(&p->cache_lock);
+ 
+     p->coverart_returned = 0;
+@@ -1004,10 +1019,23 @@ static void feed_packet(struct priv *p)
+         int framedrop_type = 0;
+ 
+         mp_mutex_lock(&p->cache_lock);
+-        if (p->attempt_framedrops)
+-            framedrop_type = 1;
++        int wanted = p->attempt_framedrops;
+         mp_mutex_unlock(&p->cache_lock);
+ 
++        if (wanted) {
++            // A decoder with a deep pipeline (a hardware decoder holding
++            // a dozen frames) shows a drop's effect only that many frames
++            // later; the A/V difference that sized the request does not
++            // move meanwhile. Requesting against the drops it has already
++            // made but not yet shown would drop the same deficit again.
++            struct vd_framedrop_stats stats = {0};
++            if (p->decoder->control(p->decoder->f, VDCTRL_GET_FRAMEDROP_STATS,
++                                    &stats) == CONTROL_TRUE)
++                wanted -= stats.pending;
++            if (wanted > 0)
++                framedrop_type = 1;
++        }
++
+         if (start_pts != MP_NOPTS_VALUE && packet && p->play_dir > 0 &&
+             packet->pts < start_pts - .005 && !p->has_broken_packet_pts)
+             framedrop_type = 2;
+@@ -1113,7 +1141,29 @@ static void read_frame(struct priv *p)
+     if (p->attached_picture && frame.type == MP_FRAME_VIDEO)
+         p->decoded_coverart = frame;
+     if (p->attempt_framedrops) {
+-        int dropped = MPMAX(0, p->packets_without_output - 1);
++        int dropped;
++        struct vd_framedrop_stats stats = {0};
++        if (p->decoder->control &&
++            p->decoder->control(p->decoder->f, VDCTRL_GET_FRAMEDROP_STATS,
++                                &stats) == CONTROL_TRUE)
++        {
++            // The decoder knows exactly which packets it dropped.
++            if (p->decoder_drops_seen < 0)
++                p->decoder_drops_seen = stats.performed;
++            dropped = MPMAX(0, (int)(stats.performed - p->decoder_drops_seen));
++            p->decoder_drops_seen = stats.performed;
++            p->shed_unlogged += dropped;
++            int64_t now = mp_time_ns();
++            if (dropped && now - p->shed_logged_ns >= DECODER_SHED_LOG_NS) {
++                MP_VERBOSE(p, "decoder shed %d frame(s) before decode, "
++                           "%d pending, %" PRId64 " over the session\n",
++                           p->shed_unlogged, stats.pending, stats.performed);
++                p->shed_unlogged = 0;
++                p->shed_logged_ns = now;
++            }
++        } else {
++            dropped = MPMAX(0, p->packets_without_output - 1);
++        }
+         p->attempt_framedrops = MPMAX(0, p->attempt_framedrops - dropped);
+         p->dropped_frames += dropped;
+     }
+diff --git a/filters/f_decoder_wrapper.h b/filters/f_decoder_wrapper.h
+index d799f45767..ba3dbf234d 100644
+--- a/filters/f_decoder_wrapper.h
++++ b/filters/f_decoder_wrapper.h
+@@ -19,6 +19,7 @@
+ 
+ #include <stdbool.h>
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include "filter.h"
+ 
+@@ -71,6 +72,15 @@ struct mp_decoder_list *audio_decoder_list(void);
+ // This is automatically unset if the target is reached, or on reset.
+ void mp_decoder_wrapper_set_start_pts(struct mp_decoder_wrapper *d, double pts);
+ 
++// What a decoder that drops frames before decoding them (a hardware
++// decoder shedding non-reference input) reports about its own drops.
++struct vd_framedrop_stats {
++    int64_t performed;  // frames dropped so far, lifetime
++    int pending;        // of those, the ones whose effect has not reached
++                        // the output yet: the decoder is still "behind" by
++                        // them, but they are already being made up
++};
++
+ enum dec_ctrl {
+     VDCTRL_FORCE_HWDEC_FALLBACK, // force software decoding fallback
+     VDCTRL_GET_HWDEC,
+@@ -81,6 +91,10 @@ enum dec_ctrl {
+     // int*: extra hw surfaces retained
+     VDCTRL_SET_EXTRA_HW_FRAMES,
+     VDCTRL_CHECK_FORCED_EOF,
++    // arg: struct vd_framedrop_stats*. CONTROL_TRUE only from a decoder that
++    // counts its own drops; everything else keeps the packet-counting
++    // heuristic in the wrapper.
++    VDCTRL_GET_FRAMEDROP_STATS,
+ };
+ 
+ int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index 961a235e68..cf13b6507b 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -151,6 +151,7 @@ struct hwdec_opts {
+     int hwdec_image_format;
+     int hwdec_extra_frames;
+     int hwdec_threads;
++    int mediacodec_operating_rate;
+ };
+ 
+ const struct m_sub_options hwdec_conf = {
+@@ -168,6 +169,13 @@ const struct m_sub_options hwdec_conf = {
+             {"no", INT_MAX}, {"yes", 1}), M_RANGE(1, INT_MAX),
+             .flags = UPDATE_HWDEC},
+         {"hwdec-threads", OPT_INT(hwdec_threads), M_RANGE(0, DBL_MAX)},
++        // The frame rate a MediaCodec decoder is told to be ready for
++        // (MediaFormat "operating-rate"), which vendors use to pick the
++        // codec's clock. 0 leaves the platform default. Applied when the
++        // decoder is created and, as a runtime parameter, whenever it
++        // changes on a running decoder; no reinit.
++        {"hwdec-mediacodec-operating-rate", OPT_INT(mediacodec_operating_rate),
++            M_RANGE(0, 65535)},
+         {"vd-lavc-software-fallback", OPT_REPLACED("hwdec-software-fallback")},
+         {0}
+     },
+@@ -225,6 +233,8 @@ typedef struct lavc_ctx {
+     bool intra_only;
+     int framedrop_flags;
+     int extra_hw_frames_hint; // VDCTRL_SET_EXTRA_HW_FRAMES
++    // --hwdec-mediacodec-operating-rate as last handed to the decoder.
++    int applied_operating_rate;
+ 
+     bool hw_probing;
+     struct demux_packet **sent_packets;
+@@ -862,6 +872,19 @@ static void init_avctx(struct mp_filter *vd)
+ 
+     mp_set_avopts(vd->log, avctx, lavc_param->avopts);
+ 
++    // The MediaCodec operating rate, on a decoder that has the option; it
++    // wins over a vd-lavc-o entry because it is the value the player keeps
++    // current at runtime (see update_operating_rate).
++    m_config_cache_update(ctx->hwdec_opts_cache);
++    ctx->applied_operating_rate = 0;
++    if (ctx->hwdec_opts->mediacodec_operating_rate > 0 && avctx->priv_data &&
++        av_opt_set_int(avctx->priv_data, "operating_rate",
++                       ctx->hwdec_opts->mediacodec_operating_rate, 0) >= 0)
++    {
++        ctx->applied_operating_rate = ctx->hwdec_opts->mediacodec_operating_rate;
++        MP_VERBOSE(vd, "Decoder operating rate: %d\n", ctx->applied_operating_rate);
++    }
++
+     // Do this after the above avopt handling in case it changes values
+     ctx->skip_frame = avctx->skip_frame;
+ 
+@@ -1208,6 +1231,27 @@ fallback:
+     return avcodec_default_get_buffer2(avctx, pic, flags);
+ }
+ 
++// Hand a changed --hwdec-mediacodec-operating-rate to the running decoder.
++// The platform reports only outright refusal; a component may take the
++// parameter and change nothing, so the caller confirms by measurement.
++static void update_operating_rate(struct mp_filter *vd)
++{
++    vd_ffmpeg_ctx *ctx = vd->priv;
++    int rate = ctx->hwdec_opts->mediacodec_operating_rate;
++
++    if (!ctx->avctx || rate <= 0 || rate == ctx->applied_operating_rate)
++        return;
++    int ret = av_mediacodec_set_operating_rate(ctx->avctx, rate);
++    if (ret == AVERROR(ENOSYS))
++        return; // not a MediaCodec decoder, or a platform without the call
++    ctx->applied_operating_rate = rate;
++    if (ret < 0) {
++        MP_WARN(vd, "Decoder refused operating rate %d.\n", rate);
++    } else {
++        MP_VERBOSE(vd, "Decoder operating rate: %d\n", rate);
++    }
++}
++
+ static void prepare_decoding(struct mp_filter *vd)
+ {
+     vd_ffmpeg_ctx *ctx = vd->priv;
+@@ -1217,6 +1261,9 @@ static void prepare_decoding(struct mp_filter *vd)
+     if (!avctx)
+         return;
+ 
++    if (m_config_cache_update(ctx->hwdec_opts_cache))
++        update_operating_rate(vd);
++
+     int drop = ctx->framedrop_flags;
+     if (drop == 1) {
+         avctx->skip_frame = opts->framedrop;    // normal framedrop
+@@ -1476,6 +1523,17 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
+         *(bool *)arg = ctx->force_eof;
+         return CONTROL_TRUE;
+     }
++    case VDCTRL_GET_FRAMEDROP_STATS: {
++        struct vd_framedrop_stats *stats = arg;
++        int64_t performed = 0;
++        int pending = 0;
++        if (!ctx->avctx ||
++            av_mediacodec_input_drop_stats(ctx->avctx, &performed, &pending) < 0)
++            break;
++        stats->performed = performed;
++        stats->pending = pending;
++        return CONTROL_TRUE;
++    }
+     case VDCTRL_GET_BFRAMES: {
+         AVCodecContext *avctx = ctx->avctx;
+         if (!avctx)

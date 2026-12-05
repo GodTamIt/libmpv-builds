@@ -1,0 +1,120 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Fri, 16 Oct 2026 22:30:00 +0200
+Subject: [PATCH] ao_coreaudio: pass the channel map as SInt32 channel indices
+
+On macOS 27, ao_coreaudio fails to open for any planar or mono format,
+which is what the AAC, AC3, E-AC3, DTS and Opus decoders produce:
+
+  unable to set the input channel layout on the audio unit (-50)
+
+so nearly every video ends up on ao_avfoundation instead
+(mpv-player/mpv#18384, still open upstream). 0028 only stopped the
+failed init from crashing on the next hotplug event.
+
+kAudioOutputUnitProperty_ChannelMap takes one SInt32 per device-side
+channel naming the client channel that feeds it, or -1. Upstream
+06fe665b, the fix for mpv-player/mpv#15584, passes an AudioChannelLayout
+there instead; macOS 27 now rejects that blob. Build the typed map from
+the device's active layout and the negotiated client layout, set it
+only when one is a reordering of the other, and treat a refusal as a
+warning so the unit's default mapping plays rather than the AO failing.
+ca_get_acl() stays for ao_avfoundation, which uses it as a real layout.
+
+Checked on macOS 27.0.1 (Apple silicon) by swapping this object into
+the published Libmpv archive: AAC stereo, mono and 5.1 now open
+ao_coreaudio on AirPods Pro and the built-in speakers (the unpatched
+object fails all three with -50); a left-only and a right-only tone
+land on the matching tapped output channel; mono plays in both.
+
+Ported to mpv v0.42.0: 0.42 fixed mpv-player/mpv#18384 its own way, by
+no longer setting any channel map (3dae21b1ed), which brings back
+#15584, and it logs the unit's default map (2137d21b2e). The typed map
+is kept on top: set_channel_map() runs right after 0.42's
+log_default_channel_map(), and its comment says what 0.42 does. The 0028
+it built on is dropped (upstream).
+
+---
+ audio/out/ao_coreaudio.c | 63 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/audio/out/ao_coreaudio.c b/audio/out/ao_coreaudio.c
+index 6247bbfa60..74bc792227 100644
+--- a/audio/out/ao_coreaudio.c
++++ b/audio/out/ao_coreaudio.c
+@@ -302,6 +302,68 @@ static void log_default_channel_map(struct ao *ao)
+     talloc_free(map);
+ }
+ 
++// kAudioOutputUnitProperty_ChannelMap is an array of SInt32, one per channel
++// on the device side of the unit, each naming the client channel that feeds
++// it (-1 for none). Setting it is what keeps channel order right on a device
++// whose speakers were remapped in Audio MIDI Setup (mpv-player/mpv#15584).
++// mpv 0.41 passed an AudioChannelLayout as the map instead, which macOS 27
++// rejects with paramErr for planar and mono formats, failing the whole AO
++// (mpv-player/mpv#18384); 0.42 stopped setting a map at all (3dae21b1ed),
++// which brings #15584 back.
++//
++// A map is only built when the device side carries exactly the client's
++// speakers in some order. Anything else, and a map the OS still refuses,
++// keeps the unit's default mapping: losing the remap on such a device is
++// better than losing this AO.
++static void set_channel_map(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++    OSStatus err;
++
++    AudioStreamBasicDescription dev_asbd;
++    uint32_t size = sizeof(dev_asbd);
++    err = AudioUnitGetProperty(p->audio_unit, kAudioUnitProperty_StreamFormat,
++                               kAudioUnitScope_Output, 0, &dev_asbd, &size);
++    if (!CHECK_CA_WARN("unable to get the device format of the audio unit"))
++        return;
++
++    int num = dev_asbd.mChannelsPerFrame;
++    if (num != ao->channels.num) {
++        MP_VERBOSE(ao, "device side has %d channels, client %d: default channel map\n",
++                   num, ao->channels.num);
++        return;
++    }
++
++    struct mp_chmap dev_map;
++    ca_get_active_chmap(ao, p->device, num, &dev_map);
++
++    // Each client channel feeds one device channel, so unlabeled (NA)
++    // speakers pair up in order instead of all reading the first one.
++    SInt32 map[MP_NUM_CHANNELS];
++    bool used[MP_NUM_CHANNELS] = {0};
++    for (int n = 0; n < num; n++) {
++        map[n] = -1;
++        for (int i = 0; i < num; i++) {
++            if (!used[i] && ao->channels.speaker[i] == dev_map.speaker[n]) {
++                map[n] = i;
++                used[i] = true;
++                break;
++            }
++        }
++        if (map[n] < 0) {
++            MP_VERBOSE(ao, "device layout %s is not a reordering of %s: default channel map\n",
++                       mp_chmap_to_str(&dev_map), mp_chmap_to_str(&ao->channels));
++            return;
++        }
++    }
++
++    err = AudioUnitSetProperty(p->audio_unit, kAudioOutputUnitProperty_ChannelMap,
++                               kAudioUnitScope_Global, 0, map, num * sizeof(map[0]));
++    if (CHECK_CA_WARN("unable to set the channel map on the audio unit"))
++        MP_VERBOSE(ao, "channel map %s -> device %s\n", mp_chmap_to_str(&ao->channels),
++                   mp_chmap_to_str(&dev_map));
++}
++
+ static bool init_audiounit(struct ao *ao, AudioStreamBasicDescription asbd)
+ {
+     OSStatus err;
+@@ -347,6 +409,7 @@ static bool init_audiounit(struct ao *ao, AudioStreamBasicDescription asbd)
+                      "can't link audio unit to selected device");
+ 
+     log_default_channel_map(ao);
++    set_channel_map(ao);
+ 
+     AURenderCallbackStruct render_cb = (AURenderCallbackStruct) {
+         .inputProc       = render_cb_lpcm,

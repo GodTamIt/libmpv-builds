@@ -1,0 +1,3 @@
+# Backports of mpv's own fixes for a libmpv build of 0.42.
+0001-mac-view-fix-a-libmpv-build-without-vulkan.patch
+0002-mac-view-fix-inverted-isopaque-property.patch

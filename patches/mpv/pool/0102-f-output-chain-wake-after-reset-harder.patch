@@ -1,0 +1,14 @@
+diff --git a/filters/f_output_chain.c b/filters/f_output_chain.c
+index e42c7a112a..724810581b 100644
+--- a/filters/f_output_chain.c
++++ b/filters/f_output_chain.c
+@@ -358,6 +358,9 @@ void mp_output_chain_reset_harder(struct mp_output_chain *c)
+         p->ao = NULL;
+         mp_autoconvert_clear(p->convert);
+     }
++
++    // Re-propagate the still-asserted downstream request.
++    mp_filter_wakeup(p->f);
+ }
+ 
+ static void output_chain_destroy(struct mp_filter *f)

@@ -24,7 +24,7 @@ if [[ -n ${SOURCE_ROOT:-} ]]; then
         SRC=$(cygpath -m "$SRC")
     fi
     [[ $BUILD_ROOT/ != "$SRC/"* ]] || build_error 'BUILD_ROOT must be outside SOURCE_ROOT'
-    for tree in mpv libplacebo libass freetype harfbuzz fribidi; do
+    for tree in mpv libplacebo libass freetype harfbuzz fribidi spatialaudiobridge; do
         [[ -d $SRC/$tree ]] || build_error "missing source tree: $SRC/$tree"
     done
 else
@@ -33,6 +33,9 @@ fi
 
 cd -- "$REPO"
 fetch_ffmpeg_sdk
+
+# shellcheck source=scripts/patches.sh
+source "$REPO/scripts/patches.sh"
 
 # shellcheck source=scripts/dependencies.sh
 source "$REPO/scripts/dependencies.sh"

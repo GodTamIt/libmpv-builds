@@ -47,6 +47,7 @@ NOTICES = {
     "freetype": ("LICENSE.TXT", "docs/FTL.TXT"),
     "harfbuzz": ("COPYING",),
     "fribidi": ("COPYING",),
+    "spatialaudiobridge": ("LICENSE", "THIRD-PARTY-NOTICES.md", "Sources/SpatialAudioBridge/Resources/ThirdPartyNotices.txt"),
 }
 
 
@@ -357,7 +358,8 @@ def notices(pins, sdk, src, sdk_dir, destination):
     shutil.copyfile(sdk_dir / "SOURCE.txt", destination / "ffmpeg-sdk" / "SOURCE.txt")
     lines.append(f"ffmpeg-sdk {sdk['tag']} {SDK_REPO}")
     # The libraries this slice links, as the build scripts named them (25-openssl.sh).
-    linked = {"ffmpeg", *(script.removesuffix(".sh").split("-", 1)[1]
+    # sdk/deps/libdovi.sh is libdovi.
+    linked = {"ffmpeg", *(re.sub(r"^\d\d-", "", Path(script).name.removesuffix(".sh"))
                           for script in (shared / "components.txt").read_text().split())}
     for name, component in sdk.get("components", {}).items():
         if name in linked:
@@ -461,7 +463,7 @@ def manifest(pins, sdk, dist, tag, commit):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("version")
+    sub.add_parser("version").add_argument("name", nargs="?", default="mpv")
     sub.add_parser("inputs")
     sub.add_parser("fetch").add_argument("destination", type=Path)
     sub.add_parser("source").add_argument("output", type=Path)
@@ -486,7 +488,7 @@ def main():
     try:
         pins, sdk = load_pins(), load_sdk()
         if args.command == "version":
-            print(pins["mpv"].version)
+            print(pins[args.name].version)
         elif args.command == "inputs":
             print(input_digest())
         elif args.command == "fetch":

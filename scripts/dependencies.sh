@@ -5,8 +5,14 @@
 build_meson_dependency() {
     local name=$1
     shift
-    local build_dir="$BUILD_ROOT/$name"
+    local build_dir="$BUILD_ROOT/$name" source
     local -a setup=() flags=()
+
+    source=$SRC/$name
+    if has_patches "$name"; then
+        source=$BUILD_ROOT/$name-src
+        patched_source "$name" "$source"
+    fi
 
     if [[ -f $build_dir/meson-private/coredata.dat ]]; then
         setup+=(--wipe)
@@ -18,7 +24,7 @@ build_meson_dependency() {
                 "-Dcpp_link_args=$(meson_array "${ldflags[@]}")")
     fi
 
-    meson setup "${setup[@]}" "$build_dir" "$SRC/$name" "${meson_machine[@]}" \
+    meson setup "${setup[@]}" "$build_dir" "$source" "${meson_machine[@]}" \
         --prefix="$PREFIX" --libdir=lib --buildtype=release --wrap-mode=nodownload \
         -Ddefault_library=static -Db_staticpic=true "${flags[@]}" "$@"
     meson compile -C "$build_dir" -j "$JOBS"
@@ -64,8 +70,12 @@ build_freetype() {
 }
 
 build_libplacebo() {
+    # Dolby Vision metadata everywhere, and its reshaping with the SDK's libdovi
+    # where it has one.
+    local libdovi=disabled
+    [[ ! -e $FFMPEG_SDK/lib/pkgconfig/dovi.pc ]] || libdovi=enabled
     build_meson_dependency libplacebo -Dauto_features=disabled -Dopengl=enabled \
-        -Dd3d11=disabled -Dvulkan=disabled -Dshaderc=disabled -Dlibdovi=disabled -Ddemos=false
+        -Dd3d11=disabled -Dvulkan=disabled -Dshaderc=disabled -Ddovi=enabled -Dlibdovi=$libdovi -Ddemos=false
 
     # libplacebo's static metadata omits the C++ runtime needed by a C linker.
     local runtime

@@ -15,12 +15,12 @@ Pin a tag such as `0.42.0-r1` rather than downloading `latest`. Check the asset 
 | `libmpv-linux-{x86_64,arm64}.tar.gz` | `lib/` and `include/`, built on Ubuntu 24.04. Keep the `libmpv.so.2` symlink. The host supplies glibc, libstdc++, Fontconfig, ALSA, PulseAudio, and the VA-API/DRM runtime. |
 
 - **Android:** Add the local AAR as a Gradle dependency, or take `jni/<ABI>/libmpv.so` from it for your app's `jniLibs/<ABI>/`. With media_kit, replace its bundled `libmpv.so`, not its Android plugin or `libmediakitandroidhelper.so`. The AAR exports the JNI entry point media_kit uses to give FFmpeg the Java VM. Supply a subtitle font directory on Android if your app needs libass to load fonts outside of media attachments. For a 16 KiB APK, use Android Gradle Plugin 8.5.1 or later and check the other bundled native libraries too.
-- **iOS and macOS:** Unzip and embed and sign `Mpv.xcframework`, or point your package's `Mpv` binary target at it. The app loads `Mpv.framework/Mpv`. Remove the original native frameworks when using this one; don't link two implementations of libmpv. The iOS build includes the AVFoundation video output for a host `AVSampleBufferDisplayLayer`; it does not include a spatial-audio renderer.
+- **iOS and macOS:** Unzip and embed and sign `Mpv.xcframework`, or point your package's `Mpv` binary target at it. The app loads `Mpv.framework/Mpv`. Remove the original native frameworks when using this one; don't link two implementations of libmpv. The iOS build includes the AVFoundation video output for a host `AVSampleBufferDisplayLayer` (with Dolby Vision and HDR10+ metadata and picture-in-picture), `ao=avfoundation`, and `ao=spatial`, which renders TrueHD Atmos and DTS:X as spatial audio through SpatialAudioBridge; the app links the system's Swift runtime.
 - **Linux:** Point `PKG_CONFIG_PATH` at the extracted `lib/pkgconfig` if the plugin builds against this SDK, and arrange for the app loader to find `libmpv.so.2`. A system libmpv is still an option. **Windows:** Keep media_kit's separate ANGLE dependencies if using its OpenGL renderer; this SDK doesn't include them.
 
 ## Build locally
 
-Install Python 3.11+, Git, Meson, Ninja, CMake, Make, NASM for x86 targets, pkg-config, and zstd. See [the build workflow](.github/workflows/build.yml) for platform packages. Use the toolchains in `ffmpeg-sdk.toml`'s `[toolchain]`; the build stops if the SDK slice was built for another NDK, API level, Xcode, or deployment target. Android uses an x86_64 Linux host with `ANDROID_NDK_HOME` set to that NDK. Windows uses MSYS2 UCRT64 (x86_64) or CLANGARM64 (arm64). Linux also needs the VA-API and DRM development packages (`libva-dev`, `libdrm-dev`), since the SDK links them from the system.
+Install Python 3.11+, Git, Meson, Ninja, CMake, Make, NASM for x86 targets, pkg-config, and zstd. See [the build workflow](.github/workflows/build.yml) for platform packages. Use the toolchains in `ffmpeg-sdk.toml`'s `[toolchain]`; the build stops if the SDK slice was built for another NDK, API level, Xcode, or deployment target. iOS also needs rustup, for SpatialAudioBridge's core at the SDK's Rust version. Android uses an x86_64 Linux host with `ANDROID_NDK_HOME` set to that NDK. Windows uses MSYS2 UCRT64 (x86_64) or CLANGARM64 (arm64). Linux also needs the VA-API and DRM development packages (`libva-dev`, `libdrm-dev`), since the SDK links them from the system.
 
 ```sh
 ./build.sh linux-x86_64
@@ -36,7 +36,7 @@ To rebuild from a release's corresponding-source archive instead of fetching Git
 
 ## Patches
 
-`patches/mpv/<platform>/` holds what each platform's mpv needs beyond the pinned tag, applied in name order to a copy of the source: iOS's AVFoundation output and the main-thread fix it needs, macOS's build fixes from mpv's master, and Windows' check for the headers' `DXGI_DEBUG_D3D11`. Each says where it came from. Moving the mpv pin means checking each still applies, and dropping those upstream has taken.
+mpv, libass and libplacebo are patched per platform: [edde746/mpv-build](https://github.com/edde746/mpv-build)'s series (iOS's AVFoundation and spatial audio outputs, Android's MediaCodec and AudioTrack work, libass's threaded rendering, and more), the main-thread fix iOS hosts need, and backports for mpv 0.42's own builds. The FFmpeg SDK carries mpv-build's FFmpeg patches. [`patches/README.md`](patches/README.md) says how they apply and how to move them with a pin.
 
 ## Update and publish
 

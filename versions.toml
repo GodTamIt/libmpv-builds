@@ -54,3 +54,13 @@ tag = "v1.0.18"
 version = "1.0.18"
 commit = "15393e4937aa95bcf865d92143735746aeb654fa"
 mode = "auto"
+
+# ao_spatial's renderer on iOS (scripts/spatial.py), built from source: its Rust
+# core with the Rust toolchain ffmpeg-sdk.toml names, its Swift with Xcode's.
+[spatialaudiobridge]
+repo = "https://github.com/kristofferR/SpatialAudioBridge.git"
+tag_prefix = ""
+tag = "2.0.0"
+version = "2.0.0"
+commit = "61ed9b602b0736954d34288aa635731a67217a59"
+mode = "review"

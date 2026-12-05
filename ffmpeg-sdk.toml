@@ -1,72 +1,73 @@
 # What this SDK release built, for consumers to pin: copy it, and fetch each
 # archive by its url, checking its sha256. Link it with the toolchains below.
 version = "9.0.3"
-revision = 1
-tag = "sdk-9.0.3-r1"
+revision = 2
+tag = "sdk-9.0.3-r2"
 commit = "76c070aa057b590b75343e848f8b98b03c496572"
-inputs = "099cfa62a625e8719764161e0bcc2f32be138438ee910f1fab802812b44f610f"
-source = "https://github.com/GodTamIt/ffmpeg-builds/tree/sdk-9.0.3-r1"
+inputs = "8258f182425e5a3c57eaac350d60646e07dc8a58b5d116ffd3ed0b77b4964423"
+source = "https://github.com/GodTamIt/ffmpeg-builds/tree/sdk-9.0.3-r2"
 
 [toolchain]
 android_ndk = "28.2.13676358"
 android_api = 23
-xcode = "16.4"
+xcode = "26.3"
 ios_min = "15.0"
 macos_min = "11.0"
 meson = "1.11.0"
+rust = "1.100.1"
 linux_libva = "2.14.0"
 
 [targets.linux-x86_64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-linux-x86_64.tar.zst"
-sha256 = "b1060bfd42c54bfa461a11ba4b78d09ffb32afe91206f376dd919a6bcbc6409d"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-linux-x86_64.tar.zst"
+sha256 = "e1fe31d0b30b9d7ad027c33785a29eb926a60cf673609fc30a87daf96026626d"
 
 [targets.linux-arm64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-linux-arm64.tar.zst"
-sha256 = "cab2ea77cee25793707abe7130c7f9b585ebf059319c67d1fb2558b338377e72"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-linux-arm64.tar.zst"
+sha256 = "e3f534cd852ca6e396e64734a527e7b1b3a2c797233edbcde4f6819e9a278f0a"
 
 [targets.windows-x86_64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-windows-x86_64.tar.zst"
-sha256 = "6f930db94559e9a35ca980e040d03850fdc6a7ca95b957c66929f3b01766b334"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-windows-x86_64.tar.zst"
+sha256 = "060c5f225c9a91f0c475677312f72b5089f8edae1fc02dd9bf2b17a7131b75bd"
 
 [targets.windows-arm64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-windows-arm64.tar.zst"
-sha256 = "f8f2bbc4bedf9c2ec343c9f4d8883a9dd5cab0ab3a817b76792054012852e774"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-windows-arm64.tar.zst"
+sha256 = "40f63be0c10651847ee70449d85a6d083897ee9e5f1548628d32f62d5bf55b3f"
 
 [targets.android-arm64-v8a]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-arm64-v8a.tar.zst"
-sha256 = "87e1796b06c3fa06332a191ab2041d4db718e07ea338af5cc9d31b6e55d068b2"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-android-arm64-v8a.tar.zst"
+sha256 = "9f6440c23e69c294987ba09a04082c99fc6be5474a73f9abea118bfca1d46147"
 
 [targets.android-armeabi-v7a]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-armeabi-v7a.tar.zst"
-sha256 = "8f41db94e9c2248715b61289b5f928c2e524a07090544f4aba002f80aee224b2"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-android-armeabi-v7a.tar.zst"
+sha256 = "67fd8ac90cf84d5233c38090493db874d00a8e1d2710882578d83abf0722338f"
 
 [targets.android-x86]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-x86.tar.zst"
-sha256 = "9f1f11a7991bc813b0bfeabfdd3f03c1755199153455f2021e0e0fbd91943c47"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-android-x86.tar.zst"
+sha256 = "f084f46b9f56c19ee211537ebb5eed8bb8720a548f621e09b2a3ab3182aaea5a"
 
 [targets.android-x86_64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-android-x86_64.tar.zst"
-sha256 = "ddf3b108c6c89475920115e52e2a8c4eeb5b4d09a3b820c47f276df1bfb9e125"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-android-x86_64.tar.zst"
+sha256 = "d347cf853f0f1af154d9b0cef63a96838751b324034da60c0438a681fb26deed"
 
 [targets.ios-arm64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-ios-arm64.tar.zst"
-sha256 = "f7cbad15dd6c8740a8231d6b555c4139ce6619ca7456f8452ccaa917d426d9d7"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-ios-arm64.tar.zst"
+sha256 = "4480f527530e7f0ec540f83e090d41bc130b47450c891fd0dc8fb7668b4a1627"
 
 [targets.ios-simulator-arm64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-ios-simulator-arm64.tar.zst"
-sha256 = "b9e3d4270945c0ac3e5968e13f1d8bcd3be44fe080e83e93a4a210e08198ed9f"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-ios-simulator-arm64.tar.zst"
+sha256 = "7135562e07d103a748c09549a46b27a2cb45e7bd7793f07d59ee6ab6807f02e5"
 
 [targets.ios-simulator-x86_64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-ios-simulator-x86_64.tar.zst"
-sha256 = "4d7e02df5a23c68189a52d7180e3c9f3ed10e70c684a885b60ca0bec7a425120"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-ios-simulator-x86_64.tar.zst"
+sha256 = "228821ce72a77cb8efc936c896bddad9b1eb6fe19c30c689710afd09fb93fbe1"
 
 [targets.macos-arm64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-macos-arm64.tar.zst"
-sha256 = "1e6d71d87cc3946e1b75c6c5c5b35f7e79ad35a881e44bdb02e906d952074f42"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-macos-arm64.tar.zst"
+sha256 = "1a56305925d03319f4d1af03c8ade110271ba67d9356339ddef7cd59e93adaa3"
 
 [targets.macos-x86_64]
-url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r1/ffmpeg-sdk-9.0.3-r1-macos-x86_64.tar.zst"
-sha256 = "931fcc5e6c6ec694a92010b76d2c9448fc736e1239ef2e53478952334f14453b"
+url = "https://github.com/GodTamIt/ffmpeg-builds/releases/download/sdk-9.0.3-r2/ffmpeg-sdk-9.0.3-r2-macos-x86_64.tar.zst"
+sha256 = "79bf1f27078aec8dc1583241fe352e6c3b9c45cd60eb10e247d051fff02d0ac0"
 
 [components.ffmpeg]
 repo = "https://github.com/FFmpeg/FFmpeg.git"
@@ -93,6 +94,10 @@ repo = "https://git.savannah.gnu.org/git/libiconv.git"
 commit = "baaba39736e3b498e1597bf0e5e899b1f753fb01"
 repo2 = "https://git.savannah.gnu.org/git/gnulib.git"
 commit2 = "5df606bbd0ef54a8f150c3303c870b9381a661f0"
+
+[components.libdovi]
+repo = "https://github.com/quietvoid/dovi_tool.git"
+commit = "d1abe0e27ff2c7ab3339614d06db9f8a058af6b2"
 
 [components.ffnvcodec]
 repo = "https://github.com/FFmpeg/nv-codec-headers.git"

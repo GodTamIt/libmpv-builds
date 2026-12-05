@@ -1,0 +1,26 @@
+From 7f505de186ddcaeff6dabf48db79c9b8f8adc309 Mon Sep 17 00:00:00 2001
+From: der richter <der.richter@gmx.de>
+Date: Sat, 14 Nov 2026 14:15:45 +0100
+Subject: [PATCH] mac/view: fix inverted isOpaque property
+
+not sure how this happened, probably tested something and forgot to
+revert it.
+
+Fixes beddaec
+---
+ video/out/mac/view.swift | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/video/out/mac/view.swift b/video/out/mac/view.swift
+index 0f5c18a3e72c2..8ac42712b4c65 100644
+--- a/video/out/mac/view.swift
++++ b/video/out/mac/view.swift
+@@ -30,7 +30,7 @@ class View: NSView, CALayerDelegate {
+ 
+     override var isOpaque: Bool {
+         if let metalLayer = layer as? CAMetalLayer {
+-            return !metalLayer.isOpaque
++            return metalLayer.isOpaque
+         }
+ 
+         return true

@@ -12,17 +12,18 @@ copy_mpv_source() {
     fi
 }
 
-prepare_ios_mpv() {
+# The pinned mpv with this platform's patches (patches/mpv/<platform>).
+prepare_mpv() {
     local dest=$1 patch
     copy_mpv_source "$dest"
-    for patch in "$REPO"/patches/mpv/*.patch; do
+    for patch in "$REPO/patches/mpv/$PLATFORM"/*.patch; do
+        [[ -e $patch ]] || continue
         GIT_CEILING_DIRECTORIES="$BUILD_ROOT" git -C "$dest" apply --whitespace=error "$patch"
     done
 }
 
 prepare_android_mpv() {
     local dest=$1
-    copy_mpv_source "$dest"
     chmod u+w "$dest" "$dest/meson.build"
     cp -- "$REPO/scripts/android-jvm.c" "$dest/android-jvm.c"
 
@@ -54,11 +55,12 @@ ffmpeg_has() {
 # The toolchain arrays are initialized by setup_platform.
 # shellcheck disable=SC2154
 build_mpv() (
-    local mpv_src=$SRC/mpv build_dir=$BUILD_ROOT/mpv-build prefer_static=true
+    local mpv_src=$BUILD_ROOT/mpv-src build_dir=$BUILD_ROOT/mpv-build prefer_static=true
     local export_list=$BUILD_ROOT/mpv-exports.txt
     local -a options=()
     local -a mpv_ldflags=("${ldflags[@]}")
 
+    prepare_mpv "$mpv_src"
     case $PLATFORM in
         linux)
             # The prefix has only archives. Use shared lookup for host libraries.
@@ -88,8 +90,6 @@ build_mpv() (
             mpv_ldflags+=(-framework CoreVideo -framework IOSurface)
             ;;
         ios)
-            mpv_src=$BUILD_ROOT/mpv-ios-src
-            prepare_ios_mpv "$mpv_src"
             # mpv's Darwin ObjC setup consults these before adding its SDK link flags.
             export MACOS_SDK=$APPLE_SYSROOT
             MACOS_SDK_VERSION=$(xcrun --sdk "$APPLE_SDK" --show-sdk-version)
@@ -98,7 +98,6 @@ build_mpv() (
             mpv_ldflags+=(-framework AVFoundation -framework CoreVideo -framework OpenGLES)
             ;;
         android)
-            mpv_src=$BUILD_ROOT/mpv-android-src
             prepare_android_mpv "$mpv_src"
             options+=(-Degl-android=enabled -Daudiotrack=enabled -Daaudio=enabled -Dandroid-media-ndk=enabled)
             ;;

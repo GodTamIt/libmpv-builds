@@ -34,6 +34,10 @@ Build and smoke-check each slice listed in the table before invoking the `androi
 
 To rebuild from a release's corresponding-source archive instead of fetching Git dependencies, extract it and run the same commands from `libmpv-corresponding-source/build`, with `SOURCE_ROOT="$PWD/../upstream"` in the build environment. The archive's `ffmpeg-sdk/` holds the source of the FFmpeg SDK: the ffmpeg-builds scripts at the pinned SDK tag (`sdk/build.sh` rebuilds a slice), and FFmpeg and each library it links at the revision built. Use the workflow's toolchains. Release hashes identify the files tested in CI, not the output of a byte-for-byte reproducible build.
 
+## Patches
+
+`patches/mpv/<platform>/` holds what each platform's mpv needs beyond the pinned tag, applied in name order to a copy of the source: iOS's AVFoundation output and the main-thread fix it needs, macOS's build fixes from mpv's master, and Windows' check for the headers' `DXGI_DEBUG_D3D11`. Each says where it came from. Moving the mpv pin means checking each still applies, and dropping those upstream has taken.
+
 ## Update and publish
 
 `versions.toml` locks each source to a stable tag and its peeled Git commit. `ffmpeg-sdk.toml` is a copy of the pinned SDK release's `manifest.toml`: each slice's URL and SHA-256, the toolchains it was built with, and its components' sources. The update workflow also offers newer SDK releases: a new revision or FFmpeg patch release is `auto`, another FFmpeg release line `review`. The scheduled update workflow tests one candidate at a time on all targets. Compatible patch bumps marked `auto` can fast-forward `main` from the exact tested base; other release lines and components marked `review` open a PR after testing. Dependabot handles GitHub Actions. Review PR creation needs the repository setting that allows Actions to create pull requests; direct updates need permission to fast-forward `main`.

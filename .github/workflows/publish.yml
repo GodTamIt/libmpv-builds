@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     concurrency:
       group: release-publish
       cancel-in-progress: false
@@ -80,6 +82,11 @@ jobs:
         env:
           TAG: ${{ steps.plan.outputs.tag }}
         run: python3 scripts/versions.py manifest dist --tag "$TAG" --commit "$BUILD_SHA"
+      # Consumers check what they download against this as well as its checksum.
+      - if: steps.plan.outputs.tag != ''
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/libmpv-*
       - name: Upload a draft and publish it
         if: steps.plan.outputs.tag != ''
         env:

@@ -295,8 +295,8 @@ def make_fixtures(directory):
     return audio, video
 
 
-def play_fixture(lib, handle, path, property_name, expected):
-    args = (C.c_char_p * 4)(b"loadfile", str(path).encode("utf-8"), b"replace", None)
+def play_fixture(lib, handle, path, property_name, expected, url=None):
+    args = (C.c_char_p * 4)(b"loadfile", (url or str(path)).encode("utf-8"), b"replace", None)
     check_mpv(lib, lib.mpv_command(handle, args), f"load {path.name}")
     deadline = time.monotonic() + 15
     loaded = decoded = False
@@ -376,6 +376,10 @@ def check_native(path):
             print("  Software render context created")
             play_fixture(lib, handle, audio, b"audio-params/samplerate", 48000)
             play_fixture(lib, handle, video, b"video-params/w", 32)
+            # Through FFmpeg's I/O, as every network stream goes, where mpv's own
+            # file stream doesn't: a libmpv linked wrong can fail only there.
+            play_fixture(lib, handle, video, b"video-params/w", 32, url=f"lavf://file:{video}")
+            print("  (through FFmpeg's I/O)")
         finally:
             lib.mpv_terminate_destroy(handle)
 

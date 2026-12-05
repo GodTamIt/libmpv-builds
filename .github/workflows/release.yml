@@ -55,5 +55,7 @@ jobs:
     uses: ./.github/workflows/publish.yml
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     with:
       ref: ${{ github.sha }}

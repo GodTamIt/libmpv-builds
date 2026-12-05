@@ -1,22 +1,26 @@
 From: libmpv-builds
-Subject: [PATCH] meson: check for DXGI_DEBUG_D3D11 on every Windows build
+Subject: [PATCH] meson: look for DXGI_DEBUG_D3D11 on every Windows build, in dxgidebug.h too
 
 d3d11_helpers.h defines DXGI_DEBUG_D3D11 unless the headers do, but the check
-ran only when d3d11_helpers.c is built. vf_d3d11vpp includes the header too, so
-a build with D3D11 hardware decoding but not D3D11 rendering defined it a second
-time against mingw-w64 headers that have it.
+ran only when d3d11_helpers.c is built, and looked only in d3d11sdklayers.h.
+vf_d3d11vpp includes the header too, and current mingw-w64 declares the GUID in
+dxgidebug.h, so a build with D3D11 hardware decoding but not D3D11 rendering
+defined it a second time.
 ---
 diff --git a/meson.build b/meson.build
-index b15f310..f470ff5 100644
+index b15f310..e57bc83 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1388,6 +1388,9 @@ endif
+@@ -1388,7 +1388,11 @@ endif
  
  if features['d3d11'] or features['egl-angle-win32'] or (features['vulkan'] and win32)
      sources += files('video/out/gpu/d3d11_helpers.c')
+-    features += {'dxgi-debug-d3d11': cc.has_header_symbol('d3d11sdklayers.h', 'DXGI_DEBUG_D3D11')}
 +endif
 +
 +if win32
-     features += {'dxgi-debug-d3d11': cc.has_header_symbol('d3d11sdklayers.h', 'DXGI_DEBUG_D3D11')}
++    features += {'dxgi-debug-d3d11': cc.has_header_symbol('d3d11sdklayers.h', 'DXGI_DEBUG_D3D11') or
++                                     cc.has_header_symbol('dxgidebug.h', 'DXGI_DEBUG_D3D11')}
  endif
  
+ # hwaccel

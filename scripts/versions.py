@@ -278,6 +278,18 @@ def rename(source, destination):
 
 
 def fetch_ref(repo, ref, destination, submodules=False):
+    """fetch_ref_once, a few times over: some hosts (Savannah, which alone serves
+    libiconv) have outages of minutes."""
+    for attempt in range(4):
+        try:
+            return fetch_ref_once(repo, ref, destination, submodules)
+        except subprocess.CalledProcessError:
+            if attempt == 3:
+                raise
+            time.sleep(60 * (attempt + 1))
+
+
+def fetch_ref_once(repo, ref, destination, submodules=False):
     """A shallow checkout of repo at ref (a commit or a tag), falling back to a full
     fetch for servers that won't serve an unadvertised commit."""
     with tempfile.TemporaryDirectory(prefix=".fetch-", dir=destination.parent) as tmp:

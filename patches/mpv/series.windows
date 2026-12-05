@@ -1,0 +1,6 @@
+# Windows patch series for mpv, applied after series.common.
+# Every group but android: a MediaCodec that starts failing mid-stream rarely
+# recovers, and waiting out its error burst only delays the software fallback.
+0025-vd-lavc-recover-hwdec-after-decode-error-burst.patch
+# Backport of mpv's own fix for a build of 0.42 with D3D11 decoding alone.
+0001-meson-build-the-d3d11-helpers-with-d3d11-hardware-decoding.patch

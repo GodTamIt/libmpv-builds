@@ -1,0 +1,767 @@
+diff --git a/audio/out/ao.c b/audio/out/ao.c
+index 4e5e9e3df7..896dd6a2e2 100644
+--- a/audio/out/ao.c
++++ b/audio/out/ao.c
+@@ -384,6 +384,12 @@ void ao_request_reload(struct ao *ao)
+     ao_add_events(ao, AO_EVENT_RELOAD);
+ }
+ 
++// Report that the device stopped consuming audio for good. Fully thread-safe.
++void ao_request_failure(struct ao *ao)
++{
++    ao_add_events(ao, AO_EVENT_FAILURE);
++}
++
+ // Notify the player that the device list changed. Fully thread-safe.
+ void ao_hotplug_event(struct ao *ao)
+ {
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+index ce044fdc47..fb697a5cf0 100644
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -43,6 +43,10 @@ enum aocontrol {
+ enum {
+     AO_EVENT_RELOAD = 1,
+     AO_EVENT_HOTPLUG = 2,
++    // The device stopped consuming audio and the driver's own bounded
++    // recovery did not bring it back. The player stops with an error instead
++    // of waiting on an audio clock that will never advance again.
++    AO_EVENT_FAILURE = 4,
+ };
+ 
+ enum {
+@@ -105,6 +109,7 @@ struct mp_async_queue;
+ struct mp_async_queue *ao_get_queue(struct ao *ao);
+ int ao_query_and_reset_events(struct ao *ao, int events);
+ void ao_request_reload(struct ao *ao);
++void ao_request_failure(struct ao *ao);
+ void ao_hotplug_event(struct ao *ao);
+ 
+ struct ao_hotplug;
+diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
+index fff2f3db32..bdf6b94f8c 100644
+--- a/audio/out/ao_audiotrack.c
++++ b/audio/out/ao_audiotrack.c
+@@ -22,6 +22,8 @@
+  */
+ 
+ #include <math.h>
++#include <stdatomic.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ 
+ #include "ao.h"
+@@ -36,6 +38,36 @@
+ static mp_static_mutex jni_static_lock = MP_STATIC_MUTEX_INITIALIZER;
+ static int jni_static_use_count = 0;
+ 
++// Output stall watchdog. A healthy blocking write returns within one buffer
++// duration (75-150 ms PCM, a few hundred ms passthrough); a device whose HAL
++// stopped consuming keeps the writer inside AudioTrack.write for good, and
++// with it the audio clock and the video waiting on it. Several seconds of
++// neither a completed write nor a moving playback head is far beyond any
++// route renegotiation, HDMI mode switch or receiver wake-up seen in the wild.
++#define STALL_TIMEOUT_NS MP_TIME_S_TO_NS(5)
++// Progress this long after a recreate closes the failure episode.
++#define STALL_RECOVERED_NS MP_TIME_S_TO_NS(30)
++// Track recreations per failure episode before the AO gives up.
++#define STALL_MAX_RECREATES 1
++#define STALL_POLL_NS MP_TIME_MS_TO_NS(250)
++// A replacement track that cannot be created is retried this long before
++// the AO gives up. A display mode switch re-plugs HDMI, and the HDMI audio
++// device is gone for ~100 ms while the HAL rebinds it. AudioFlinger
++// invalidates the live track at that moment (ERROR_DEAD_OBJECT), so a
++// single recreate lands exactly in the gap and fails with no output for
++// the format.
++#define RECREATE_GRACE_NS MP_TIME_S_TO_NS(3)
++#define RECREATE_RETRY_NS MP_TIME_MS_TO_NS(100)
++
++enum {
++    RAW_SYNC_PA = 0,
++    RAW_SYNC_PB,
++    RAW_PC,
++    RAW_PD,
++    RAW_PAYLOAD,
++    RAW_DTS_HEADER,
++};
++
+ struct priv {
+     jobject audiotrack;
+     jint samplerate;
+@@ -72,6 +104,7 @@ struct priv {
+     int raw_input_len;    // IEC bytes credited when raw_pending drains
+     int raw_payload_left; // payload bytes still to emit for this burst
+     void *rawbuf;         // chunk plus space for a fragmented DTS header
++    bool raw_depth_logged;// first burst's Pd has sized the track in bursts
+ 
+     // Route polling for passthrough tracks (see AudioTrack_checkRouteChange)
+     jint routed_device;      // 0 = none observed yet
+@@ -101,11 +134,38 @@ struct priv {
+     bool cfg_route_reload;
+     int cfg_session_id;
+ 
+-    bool thread_terminate;
++    atomic_bool thread_terminate;
+     bool thread_created;
+     mp_thread thread;
+     mp_mutex lock;
+     mp_cond wakeup;
++
++    // Serializes p->audiotrack replacement against start/stop/uninit and the
++    // monitor. Recreate takes lock then track_lock; lifecycle callers must
++    // release track_lock before taking lock. Never hold it across a write.
++    mp_mutex track_lock;
++
++    // Stall watchdog (see monitor_thread). The worker publishes whether a
++    // write is outstanding and when it last saw progress; the monitor adds
++    // playback-head movement and decides. Lock-free even if a JNI clock or
++    // lifecycle query (not just a write) stalls the worker.
++    atomic_bool play_requested;
++    atomic_bool write_outstanding;
++    atomic_llong write_progress_ns;
++    atomic_bool recreate_requested;
++    int64_t recreate_deadline_ns; // a failed replacement is retried until then
++    int64_t recreate_retry_ns;    // and not before this: the worker waits
++    atomic_bool failed;
++    atomic_int recovery_attempts;
++    // Bumped under track_lock by every replacement; a new track restarts
++    // AudioTrack.getUnderrunCount at zero.
++    int track_generation;
++
++    atomic_bool monitor_terminate;
++    bool monitor_created;
++    mp_thread monitor;
++    mp_mutex monitor_lock;
++    mp_cond monitor_wakeup;
+ };
+ 
+ static struct JNIByteBuffer {
+@@ -142,6 +202,7 @@ static struct JNIAudioTrack {
+     jmethodID getMinBufferSize;
+     jmethodID isDirectPlaybackSupported;
+     jmethodID getRoutedDevice;
++    jmethodID getUnderrunCount;
+     jmethodID getNativeOutputSampleRate;
+     jint STATE_INITIALIZED;
+     jint PLAYSTATE_STOPPED;
+@@ -178,6 +239,7 @@ static const struct MPJniField AudioTrack_mapping[] = {
+     {"isDirectPlaybackSupported", "(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)Z", MP_JNI_STATIC_METHOD, OFFSET(isDirectPlaybackSupported), 0},
+     {"getNativeOutputSampleRate", "(I)I", MP_JNI_STATIC_METHOD, OFFSET(getNativeOutputSampleRate), 1},
+     {"getRoutedDevice", "()Landroid/media/AudioDeviceInfo;", MP_JNI_METHOD, OFFSET(getRoutedDevice), 0},
++    {"getUnderrunCount", "()I", MP_JNI_METHOD, OFFSET(getUnderrunCount), 0},
+     {"WRITE_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_BLOCKING), 0},
+     {"WRITE_NON_BLOCKING", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(WRITE_NON_BLOCKING), 0},
+     {"STATE_INITIALIZED", "I", MP_JNI_STATIC_FIELD_AS_INT, OFFSET(STATE_INITIALIZED), 1},
+@@ -343,6 +405,28 @@ static const struct {
+ };
+ #undef ENTRY
+ 
++// A JNI call of a retried replacement (AudioTrack_recreateOrFail) threw:
++// the output device is expected to be away, so the exception is cleared and
++// its summary noted at verbose level, where MP_JNI_EXCEPTION_LOG would log
++// an error every RECREATE_RETRY_NS and MP_JNI_EXCEPTION_CHECK would clear
++// it unseen. Returns -1 with the exception cleared, 0 if there was none.
++static int AudioTrack_pendingAttemptThrew(struct ao *ao, JNIEnv *env, const char *what)
++{
++    if (!(*env)->ExceptionCheck(env))
++        return 0;
++    jthrowable exception = (*env)->ExceptionOccurred(env);
++    (*env)->ExceptionClear(env);
++    char *message = NULL;
++    if (mp_jni_exception_get_summary(env, exception, &message, ao->log) >= 0) {
++        MP_VERBOSE(ao, "%s; the replacement is pending: %s\n", what, message);
++    } else {
++        MP_VERBOSE(ao, "%s; the replacement is pending\n", what);
++    }
++    talloc_free(message);
++    MP_JNI_LOCAL_FREEP(&exception);
++    return -1;
++}
++
+ static int AudioTrack_New(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+@@ -403,16 +487,34 @@ static int AudioTrack_New(struct ao *ao)
+             p->cfg_session_id
+         );
+     }
+-    if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !audiotrack) {
++    // While a failed replacement is being retried (AudioTrack_recreateOrFail)
++    // the output device is expected to be away for a while, and an attempt
++    // that finds it still away is noted below the error level, its exception
++    // included: the first failure and the give-up are what gets logged.
++    const bool retrying = p->recreate_deadline_ns != 0;
++    if (retrying) {
++        if (AudioTrack_pendingAttemptThrew(ao, env, "AudioTrack Init failed") < 0)
++            return -1;
++        if (!audiotrack) {
++            MP_VERBOSE(ao, "AudioTrack Init failed; the replacement is pending\n");
++            return -1;
++        }
++    } else if (MP_JNI_EXCEPTION_LOG(ao) < 0 || !audiotrack) {
+         MP_FATAL(ao, "AudioTrack Init failed\n");
+         return -1;
+     }
+ 
+     if (MP_JNI_CALL_INT(audiotrack, AudioTrack.getState) != AudioTrack.STATE_INITIALIZED) {
++        // AudioFlinger had no output for the format: the track exists but
++        // is not initialized. The usual shape of the device being away.
+         MP_JNI_CALL_VOID(audiotrack, AudioTrack.release);
+         MP_JNI_EXCEPTION_LOG(ao);
+         MP_JNI_LOCAL_FREEP(&audiotrack);
+-        MP_ERR(ao, "AudioTrack.getState failed\n");
++        if (retrying) {
++            MP_VERBOSE(ao, "AudioTrack.getState failed; the replacement is pending\n");
++        } else {
++            MP_ERR(ao, "AudioTrack.getState failed\n");
++        }
+         return -1;
+     }
+ 
+@@ -433,20 +535,6 @@ static int AudioTrack_New(struct ao *ao)
+     return 0;
+ }
+ 
+-static int AudioTrack_Recreate(struct ao *ao)
+-{
+-    struct priv *p = ao->priv;
+-    JNIEnv *env = MP_JNI_GET_ENV(ao);
+-
+-    p->write_generation++;
+-    MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.release);
+-    MP_JNI_EXCEPTION_LOG(ao);
+-    MP_JNI_GLOBAL_FREEP(&p->audiotrack);
+-    p->routed_device = 0;
+-    p->routing_lost = false;
+-    return AudioTrack_New(ao);
+-}
+-
+ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
+ {
+     p->smooth_count = 0;
+@@ -458,6 +546,69 @@ static void AudioTrack_resetPlayheadSmoothing(struct priv *p)
+     p->smooth_reported_ns = 0;
+ }
+ 
++// Forget everything derived from the current track's buffer and clock: what
++// stop() needs after a flush, and what a replacement track needs from zero.
++static void AudioTrack_resetClock(struct priv *p)
++{
++    p->write_generation++;
++    p->playhead_offset = 0;
++    p->written_frames = 0;
++    p->timestamp_fetched = 0;
++    p->timestamp_set = false;
++    p->timestamp_stable = 0;
++    p->raw_state = RAW_SYNC_PA;
++    p->raw_payload_left = 0;
++    p->raw_dts_header_len = 0;
++    p->raw_have_byte = false;
++    p->raw_pending = 0;
++    p->raw_input_len = 0;
++    AudioTrack_resetPlayheadSmoothing(p);
++    // The worker sets write_outstanding before the JNI call a stop/reset can
++    // interrupt, so it survives the reset without being copied; only the
++    // stall clock restarts.
++    atomic_store(&p->write_progress_ns, mp_time_ns());
++}
++
++// Replace the track from the worker (p->lock held). The old track's buffered
++// audio is lost; the core resyncs on the delay drop. Playback resumes at
++// once when the core still wants it, so a recreate never parks the worker
++// on a STOPPED track waiting for a start() that already happened.
++static int AudioTrack_Recreate(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++    JNIEnv *env = MP_JNI_GET_ENV(ao);
++
++    mp_mutex_lock(&p->track_lock);
++    const bool had_track = !!p->audiotrack;
++    if (p->audiotrack) {
++        MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.release);
++        MP_JNI_EXCEPTION_LOG(ao);
++        MP_JNI_GLOBAL_FREEP(&p->audiotrack);
++    }
++    p->routed_device = 0;
++    p->track_generation++;
++    p->routing_lost = false;
++    p->playhead_pos = 0;
++    p->reset_pending = false;
++    // The clock goes with the track it timed. A retry after a failed
++    // replacement (AudioTrack_recreateOrFail) has no track and finds the
++    // clock reset already; what a caller has put back since then stays.
++    if (had_track)
++        AudioTrack_resetClock(p);
++    // Either way nothing is outstanding now: the write the old track held,
++    // or the one held across the retries, is not counted against the
++    // replacement, whose own first write opens a fresh window.
++    atomic_store(&p->write_progress_ns, mp_time_ns());
++    atomic_store(&p->write_outstanding, false);
++    int ret = AudioTrack_New(ao);
++    if (ret == 0 && atomic_load(&p->play_requested)) {
++        MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.play);
++        MP_JNI_EXCEPTION_LOG(ao);
++    }
++    mp_mutex_unlock(&p->track_lock);
++    return ret;
++}
++
+ // A direct/offload track's playback head advances in HAL-period steps (8192
+ // frames at 192 kHz), larger than a 24p frame. Like media3's
+ // AudioTrackPositionTracker: average the last (head - clock) offsets, bound
+@@ -642,15 +793,6 @@ static double AudioTrack_getLatency(struct ao *ao, int64_t *sample_time)
+     return MPCLAMP(delay, 0.0, 2.0);
+ }
+ 
+-enum {
+-    RAW_SYNC_PA = 0,
+-    RAW_SYNC_PB,
+-    RAW_PC,
+-    RAW_PD,
+-    RAW_PAYLOAD,
+-    RAW_DTS_HEADER,
+-};
+-
+ #define IEC61937_AC3  0x01
+ #define IEC61937_DTS1 0x0b
+ #define IEC61937_DTS2 0x0c
+@@ -845,6 +987,13 @@ static int AudioTrack_unwrapIEC61937(struct ao *ao, uint8_t *dst,
+                 break;
+             }
+             p->raw_state = p->raw_payload_left > 0 ? RAW_PAYLOAD : RAW_SYNC_PA;
++            if (p->raw_payload_left > 0 && !p->raw_depth_logged) {
++                // Pd is the whole burst, so the depth is in codec frames
++                // (AC-3/E-AC-3: one 32 ms frame per burst).
++                p->raw_depth_logged = true;
++                MP_VERBOSE(ao, "raw burst of %d bytes: the track holds %d bursts\n",
++                           p->raw_payload_left, p->size / p->raw_payload_left);
++            }
+             break;
+         }
+     }
+@@ -1025,6 +1174,60 @@ static void AudioTrack_checkRouteChange(struct ao *ao)
+     }
+ }
+ 
++// Charge one recovery against the current failure episode. Returns false
++// once the budget is spent, after asking the core to end playback.
++static bool AudioTrack_beginRecovery(struct ao *ao, const char *why)
++{
++    struct priv *p = ao->priv;
++    if (atomic_load(&p->failed))
++        return false;
++    int attempt = atomic_fetch_add(&p->recovery_attempts, 1) + 1;
++    if (attempt > STALL_MAX_RECREATES) {
++        MP_ERR(ao, "%s after recreating the AudioTrack; giving up\n", why);
++        atomic_store(&p->failed, true);
++        ao_request_failure(ao);
++        return false;
++    }
++    MP_WARN(ao, "%s; recreating the AudioTrack (attempt %d/%d)\n",
++            why, attempt, STALL_MAX_RECREATES);
++    return true;
++}
++
++// Worker, p->lock held. A replacement that cannot be created is retried
++// every RECREATE_RETRY_NS for RECREATE_GRACE_NS (the output device may be
++// mid-replug, see the constants) before the AO gives up. The retry is the
++// worker's, from the top of its loop: this also runs inside a write, which
++// must not wait here, and the caller finds the track gone meanwhile.
++static void AudioTrack_recreateOrFail(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++    if (AudioTrack_Recreate(ao) == 0) {
++        if (p->recreate_deadline_ns)
++            MP_WARN(ao, "AudioTrack recreated once the output device was back\n");
++        p->recreate_deadline_ns = 0;
++        p->recreate_retry_ns = 0;
++        atomic_store(&p->recreate_requested, false);
++        return;
++    }
++    const int64_t now = mp_time_ns();
++    if (!p->recreate_deadline_ns) {
++        p->recreate_deadline_ns = now + RECREATE_GRACE_NS;
++        MP_WARN(ao, "AudioTrack_Recreate failed; the output device may be away, "
++                "retrying for %d ms\n", (int)(RECREATE_GRACE_NS / 1000000));
++    }
++    if (now < p->recreate_deadline_ns) {
++        p->recreate_retry_ns = now + RECREATE_RETRY_NS;
++        atomic_store(&p->recreate_requested, true);
++        return;
++    }
++    p->recreate_deadline_ns = 0;
++    p->recreate_retry_ns = 0;
++    atomic_store(&p->recreate_requested, false);
++    MP_ERR(ao, "AudioTrack_Recreate failed; giving up\n");
++    atomic_store(&p->failed, true);
++    ao_request_failure(ao);
++}
++
+ static MP_THREAD_VOID ao_thread(void *arg)
+ {
+     struct ao *ao = arg;
+@@ -1032,7 +1235,26 @@ static MP_THREAD_VOID ao_thread(void *arg)
+     JNIEnv *env = MP_JNI_GET_ENV(ao);
+     mp_thread_set_name("ao/audiotrack");
+     mp_mutex_lock(&p->lock);
+-    while (!p->thread_terminate) {
++    while (!atomic_load(&p->thread_terminate)) {
++        if (atomic_load(&p->recreate_requested)) {
++            // A replacement that failed is tried again once RECREATE_RETRY_NS
++            // has passed, not at once. The request stands through the
++            // attempt, so that stop() and start() know the track is being
++            // replaced while it is; AudioTrack_recreateOrFail clears it with
++            // the replacement made or given up.
++            const int64_t wait = p->recreate_retry_ns - mp_time_ns();
++            if (wait > 0) {
++                mp_cond_timedwait(&p->wakeup, &p->lock, wait);
++                continue;
++            }
++            AudioTrack_recreateOrFail(ao);
++            continue;
++        }
++        if (atomic_load(&p->failed)) {
++            // The core is ending the file; do not hammer a dead track.
++            mp_cond_timedwait(&p->wakeup, &p->lock, MP_TIME_MS_TO_NS(300));
++            continue;
++        }
+         AudioTrack_checkRouteChange(ao);
+         int state = AudioTrack.PLAYSTATE_PAUSED;
+         if (p->audiotrack) {
+@@ -1048,17 +1270,32 @@ static MP_THREAD_VOID ao_thread(void *arg)
+             ts += MP_TIME_S_TO_NS(delay);
+             int samples = p->raw_pending ? 0 :
+                 ao_read_data(ao, &p->chunk, read_samples, ts, NULL, false, false);
++            int len = samples * ao->sstride;
++            // An outstanding write is one the device has not accepted yet;
++            // the window opens on the first attempt and stays open across
++            // zero/short returns, so a track that never takes bytes is
++            // caught whether it blocks or spins.
++            if ((len > 0 || p->raw_pending) &&
++                !atomic_load(&p->write_outstanding))
++            {
++                atomic_store(&p->write_progress_ns, mp_time_ns());
++                atomic_store(&p->write_outstanding, true);
++            }
+             uint64_t generation = p->write_generation;
+-            int ret = AudioTrack_write(ao, samples * ao->sstride);
+-            if (generation != p->write_generation)
++            int ret = AudioTrack_write(ao, len);
++            if (generation != p->write_generation) {
++                atomic_store(&p->write_outstanding, false);
+                 continue;
++            }
++            if (ret > 0) {
++                atomic_store(&p->write_progress_ns, mp_time_ns());
++                atomic_store(&p->write_outstanding, false);
++            }
+             if (ret >= 0) {
+                 p->written_frames += ret / ao->sstride;
+             } else if (ret == AudioManager.ERROR_DEAD_OBJECT) {
+-                MP_WARN(ao, "AudioTrack.write failed with ERROR_DEAD_OBJECT. Recreating AudioTrack...\n");
+-                if (AudioTrack_Recreate(ao) < 0) {
+-                    MP_ERR(ao, "AudioTrack_Recreate failed\n");
+-                }
++                if (AudioTrack_beginRecovery(ao, "AudioTrack.write failed with ERROR_DEAD_OBJECT"))
++                    AudioTrack_recreateOrFail(ao);
+             } else {
+                 MP_ERR(ao, "AudioTrack.write failed with %d\n", ret);
+             }
+@@ -1070,25 +1307,161 @@ static MP_THREAD_VOID ao_thread(void *arg)
+     MP_THREAD_RETURN();
+ }
+ 
++// Watches the worker from outside its lock. While the core wants playback
++// and a write is outstanding, a playback head that does not move for
++// STALL_TIMEOUT_NS means the device stopped consuming: pause the track to
++// pull the worker out of AudioTrack.write and have it rebuild the track, or
++// once that has been tried, tell the core to end playback. Head samples
++// also refresh the progress clock, so a slow device that still drains keeps
++// a long write out of the stall verdict.
++static MP_THREAD_VOID monitor_thread(void *arg)
++{
++    struct ao *ao = arg;
++    struct priv *p = ao->priv;
++    JNIEnv *env = MP_JNI_GET_ENV(ao);
++    mp_thread_set_name("ao/at-monitor");
++    uint32_t last_head = 0;
++    bool have_head = false;
++    int64_t healthy_since = 0;
++    // AudioTrack.getUnderrunCount (API 24). A direct-track underrun never
++    // fails a write: AudioFlinger disables the track and the next write
++    // restarts it, so this counter is the only sign the HAL ran dry. Log,
++    // never charge the recovery budget: a dry HAL is not a dead one.
++    int underruns = 0;
++    int underrun_generation = -1;
++    int64_t underrun_logged_ns = 0;
++    mp_mutex_lock(&p->monitor_lock);
++    while (!atomic_load(&p->monitor_terminate)) {
++        mp_cond_timedwait(&p->monitor_wakeup, &p->monitor_lock, STALL_POLL_NS);
++        if (atomic_load(&p->monitor_terminate))
++            break;
++        if (atomic_load(&p->failed) || !atomic_load(&p->play_requested)) {
++            have_head = false;
++            continue;
++        }
++
++        mp_mutex_lock(&p->track_lock);
++        uint32_t head = 0;
++        bool sampled = false;
++        int underrun_delta = 0;
++        if (p->audiotrack) {
++            head = 0xFFFFFFFFL & MP_JNI_CALL_INT(p->audiotrack, AudioTrack.getPlaybackHeadPosition);
++            sampled = MP_JNI_EXCEPTION_LOG(ao) >= 0;
++            if (sampled && AudioTrack.getUnderrunCount) {
++                if (p->track_generation != underrun_generation) {
++                    underrun_generation = p->track_generation;
++                    underruns = 0;
++                }
++                int count = MP_JNI_CALL_INT(p->audiotrack, AudioTrack.getUnderrunCount);
++                if (MP_JNI_EXCEPTION_LOG(ao) < 0)
++                    count = underruns;
++                underrun_delta = count - underruns;
++                underruns = count;
++            }
++        }
++        mp_mutex_unlock(&p->track_lock);
++        if (underrun_delta > 0) {
++            int64_t t = mp_time_ns();
++            if (t - underrun_logged_ns >= MP_TIME_S_TO_NS(1)) {
++                underrun_logged_ns = t;
++                MP_WARN(ao, "AudioTrack underrun (+%d, %d on this track); head=%u\n",
++                        underrun_delta, underruns, head);
++            }
++        }
++        if (!sampled) {
++            have_head = false;
++            continue;
++        }
++
++        int64_t now = mp_time_ns();
++        if (!have_head || head != last_head) {
++            if (have_head) {
++                atomic_store(&p->write_progress_ns, now);
++                if (atomic_load(&p->recovery_attempts) > 0) {
++                    if (!healthy_since) {
++                        healthy_since = now;
++                    } else if (now - healthy_since >= STALL_RECOVERED_NS) {
++                        MP_VERBOSE(ao, "audio output recovered; clearing recovery budget\n");
++                        atomic_store(&p->recovery_attempts, 0);
++                        healthy_since = 0;
++                    }
++                }
++            }
++            last_head = head;
++            have_head = true;
++            continue;
++        }
++
++        if (!atomic_load(&p->write_outstanding))
++            continue;
++        int64_t stalled_ns = now - atomic_load(&p->write_progress_ns);
++        if (stalled_ns < STALL_TIMEOUT_NS)
++            continue;
++
++        healthy_since = 0;
++        char why[96];
++        snprintf(why, sizeof(why), "AudioTrack accepted no audio for %d ms",
++                 (int)(stalled_ns / 1000000));
++        if (!AudioTrack_beginRecovery(ao, why))
++            continue;
++        atomic_store(&p->write_progress_ns, now);
++        // The request and the pause are one step under track_lock, which
++        // AudioTrack_Recreate takes as well. Stored before the lock, the
++        // request could be answered in between: the stalled write
++        // completes, the worker sees the request, replaces the track and
++        // plays the replacement, and the pause then lands on that
++        // replacement, which stays paused with nothing outstanding and so
++        // no verdict to come. With --audio-stream-silence the core never
++        // calls stop() or start() again either, so nothing would restart it.
++        mp_mutex_lock(&p->track_lock);
++        atomic_store(&p->recreate_requested, true);
++        if (p->audiotrack) {
++            // Interrupts the blocking write like stop() does; the worker
++            // then sees recreate_requested at the top of its loop. Never
++            // acquire p->lock under track_lock (recreate uses the opposite
++            // order). A paused worker polls every 300 ms regardless.
++            MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.pause);
++            MP_JNI_EXCEPTION_LOG(ao);
++        }
++        mp_mutex_unlock(&p->track_lock);
++    }
++    mp_mutex_unlock(&p->monitor_lock);
++    MP_THREAD_RETURN();
++}
++
+ static void uninit(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+     JNIEnv *env = MP_JNI_GET_ENV(ao);
++
++    // Terminate before interrupting the write: a worker released from a
++    // stuck track must find the flag rather than start another write.
++    atomic_store(&p->thread_terminate, true);
++    atomic_store(&p->monitor_terminate, true);
++
++    mp_mutex_lock(&p->track_lock);
+     if (p->audiotrack) {
+         MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.stop);
+         MP_JNI_EXCEPTION_LOG(ao);
+         MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.flush);
+         MP_JNI_EXCEPTION_LOG(ao);
+     }
++    mp_mutex_unlock(&p->track_lock);
+ 
+     mp_mutex_lock(&p->lock);
+-    p->thread_terminate = true;
+     mp_cond_signal(&p->wakeup);
+     mp_mutex_unlock(&p->lock);
+ 
+     if (p->thread_created)
+         mp_thread_join(p->thread);
+ 
++    mp_mutex_lock(&p->monitor_lock);
++    mp_cond_signal(&p->monitor_wakeup);
++    mp_mutex_unlock(&p->monitor_lock);
++
++    if (p->monitor_created)
++        mp_thread_join(p->monitor);
++
+     if (p->audiotrack) {
+         MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.release);
+         MP_JNI_EXCEPTION_LOG(ao);
+@@ -1105,6 +1478,9 @@ static void uninit(struct ao *ao)
+ 
+     MP_JNI_GLOBAL_FREEP(&p->timestamp);
+ 
++    mp_cond_destroy(&p->monitor_wakeup);
++    mp_mutex_destroy(&p->monitor_lock);
++    mp_mutex_destroy(&p->track_lock);
+     mp_cond_destroy(&p->wakeup);
+     mp_mutex_destroy(&p->lock);
+ 
+@@ -1120,6 +1496,10 @@ static int init(struct ao *ao)
+ 
+     mp_mutex_init(&p->lock);
+     mp_cond_init(&p->wakeup);
++    mp_mutex_init(&p->track_lock);
++    mp_mutex_init(&p->monitor_lock);
++    mp_cond_init(&p->monitor_wakeup);
++    atomic_store(&p->write_progress_ns, mp_time_ns());
+ 
+     if (init_jni(ao) < 0)
+         return -1;
+@@ -1333,6 +1713,12 @@ static int init(struct ao *ao)
+     }
+     p->thread_created = true;
+ 
++    if (mp_thread_create(&p->monitor, monitor_thread, ao)) {
++        MP_ERR(ao, "monitor thread creation failed\n");
++        goto error;
++    }
++    p->monitor_created = true;
++
+     return 1;
+ 
+ error:
+@@ -1343,46 +1729,54 @@ error:
+ static void stop(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+-    if (!p->audiotrack) {
+-        MP_ERR(ao, "AudioTrack does not exist to stop!\n");
+-        return;
+-    }
++    atomic_store(&p->play_requested, false);
+ 
+     JNIEnv *env = MP_JNI_GET_ENV(ao);
+-    MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.pause);
+-    MP_JNI_EXCEPTION_LOG(ao);
+-    MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.flush);
+-    MP_JNI_EXCEPTION_LOG(ao);
++    mp_mutex_lock(&p->track_lock);
++    if (p->audiotrack) {
++        MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.pause);
++        MP_JNI_EXCEPTION_LOG(ao);
++        MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.flush);
++        MP_JNI_EXCEPTION_LOG(ao);
++    } else if (atomic_load(&p->recreate_requested)) {
++        // The track is being replaced (AudioTrack_recreateOrFail): the
++        // replacement is made paused, as the core wants it now, and the
++        // reset below drops what was held for it, which the core has
++        // flushed from its side.
++        MP_VERBOSE(ao, "no AudioTrack to stop; its replacement is pending\n");
++    } else {
++        MP_ERR(ao, "AudioTrack does not exist to stop!\n");
++    }
++    mp_mutex_unlock(&p->track_lock);
+ 
+     // Interrupt first, then reset without waiting for a late write to return.
+     mp_mutex_lock(&p->lock);
+-    p->write_generation++;
+-    p->playhead_offset = 0;
+     p->reset_pending = true;
+-    p->written_frames = 0;
+-    p->timestamp_fetched = 0;
+-    p->timestamp_set = false;
+-    p->raw_state = RAW_SYNC_PA;
+-    p->raw_payload_left = 0;
+-    p->raw_dts_header_len = 0;
+-    p->raw_have_byte = false;
+-    p->raw_pending = 0;
+-    p->raw_input_len = 0;
+-    AudioTrack_resetPlayheadSmoothing(p);
++    AudioTrack_resetClock(p);
+     mp_mutex_unlock(&p->lock);
+ }
+ 
+ static void start(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
++    atomic_store(&p->write_progress_ns, mp_time_ns());
++    atomic_store(&p->play_requested, true);
++
++    JNIEnv *env = MP_JNI_GET_ENV(ao);
++    mp_mutex_lock(&p->track_lock);
+     if (!p->audiotrack) {
++        mp_mutex_unlock(&p->track_lock);
++        if (atomic_load(&p->recreate_requested)) {
++            // The replacement is made playing (AudioTrack_Recreate).
++            MP_VERBOSE(ao, "no AudioTrack to start; its replacement is pending\n");
++            return;
++        }
+         MP_ERR(ao, "AudioTrack does not exist to start!\n");
+         return;
+     }
+-
+-    JNIEnv *env = MP_JNI_GET_ENV(ao);
+     MP_JNI_CALL_VOID(p->audiotrack, AudioTrack.play);
+     MP_JNI_EXCEPTION_LOG(ao);
++    mp_mutex_unlock(&p->track_lock);
+ 
+     mp_cond_signal(&p->wakeup);
+ }
+diff --git a/player/audio.c b/player/audio.c
+index efd143f65d..18a6c4763c 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -897,6 +897,19 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+ {
+     struct MPOpts *opts = mpctx->opts;
+ 
++    if (mpctx->ao && ao_query_and_reset_events(mpctx->ao, AO_EVENT_FAILURE)) {
++        // Deselecting audio like an init failure would leave video running
++        // without its clock; ending the file with the AO error code lets the
++        // host tell an unresponsive audio device apart from a bad stream.
++        MP_ERR(mpctx, "Audio output stopped responding; stopping playback.\n");
++        if (mpctx->error_playing >= 0)
++            mpctx->error_playing = MPV_ERROR_AO_INIT_FAILED;
++        if (!mpctx->stop_play)
++            mpctx->stop_play = PT_ERROR;
++        mp_wakeup_core(mpctx);
++        return;
++    }
++
+     if (mpctx->ao && ao_query_and_reset_events(mpctx->ao, AO_EVENT_RELOAD))
+         reload_audio_output(mpctx);
+ 

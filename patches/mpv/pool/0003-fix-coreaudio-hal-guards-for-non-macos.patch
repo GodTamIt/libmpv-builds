@@ -1,16 +1,7 @@
-From: mpv-build contributors
-Subject: [PATCH] audio: guard CoreAudio HAL use for platforms other than macOS
-Origin: https://github.com/edde746/mpv-build.git
-Origin-Commit: 9de3e20b86a7af260e9c7c4c16258729fa77d38a
-Origin-Path: patches/mpv/pool/0003-fix-coreaudio-hal-guards-for-non-macos.patch
-
-mpv builds its CoreAudio channel-map helpers with the iOS AudioUnit output, and
-they name macOS-only HAL types.
----
-diff --git forkSrcPrefix/audio/out/ao_avfoundation.m forkDstPrefix/audio/out/ao_avfoundation.m
-index 09f3ef0..2a83027 100644
---- forkSrcPrefix/audio/out/ao_avfoundation.m
-+++ forkDstPrefix/audio/out/ao_avfoundation.m
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+index 09f3ef002a..2a83027f46 100644
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
 @@ -250,7 +250,9 @@ static int init(struct ao *ao)
      }
  
@@ -21,11 +12,11 @@ index 09f3ef0..2a83027 100644
      }
  
      [p->synchronizer addRenderer:p->renderer];
-diff --git forkSrcPrefix/audio/out/ao_coreaudio_chmap.c forkDstPrefix/audio/out/ao_coreaudio_chmap.c
-index 2c6131f..8ecd9d9 100644
---- forkSrcPrefix/audio/out/ao_coreaudio_chmap.c
-+++ forkDstPrefix/audio/out/ao_coreaudio_chmap.c
-@@ -195,7 +195,7 @@ AudioChannelLabel mp_speaker_id_to_ca_label(int speaker_id)
+diff --git a/audio/out/ao_coreaudio_chmap.c b/audio/out/ao_coreaudio_chmap.c
+index d0dd1a9844..beea871e35 100644
+--- a/audio/out/ao_coreaudio_chmap.c
++++ b/audio/out/ao_coreaudio_chmap.c
+@@ -196,7 +196,7 @@ AudioChannelLabel mp_speaker_id_to_ca_label(int speaker_id)
      return -1; // kAudioChannelLabel_Unknown
  }
  
@@ -34,7 +25,7 @@ index 2c6131f..8ecd9d9 100644
  void ca_log_layout(struct ao *ao, int l, AudioChannelLayout *layout)
  {
      if (!mp_msg_test(ao->log, l))
-@@ -405,6 +405,9 @@ coreaudio_error:
+@@ -406,6 +406,9 @@ coreaudio_error:
      return false;
  }
  
@@ -44,10 +35,10 @@ index 2c6131f..8ecd9d9 100644
  static AudioChannelLayout* ca_query_layout(struct ao *ao,
                                             AudioDeviceID device,
                                             void *talloc_ctx)
-diff --git forkSrcPrefix/audio/out/ao_coreaudio_chmap.h forkDstPrefix/audio/out/ao_coreaudio_chmap.h
-index d8bdc59..fab07ae 100644
---- forkSrcPrefix/audio/out/ao_coreaudio_chmap.h
-+++ forkDstPrefix/audio/out/ao_coreaudio_chmap.h
+diff --git a/audio/out/ao_coreaudio_chmap.h b/audio/out/ao_coreaudio_chmap.h
+index d8bdc59749..fab07aea09 100644
+--- a/audio/out/ao_coreaudio_chmap.h
++++ b/audio/out/ao_coreaudio_chmap.h
 @@ -26,10 +26,13 @@ struct mp_chmap;
  int ca_label_to_mp_speaker_id(AudioChannelLabel label);
  AudioChannelLabel mp_speaker_id_to_ca_label(int speaker_id);
@@ -63,10 +54,10 @@ index d8bdc59..fab07ae 100644
  bool ca_init_chmap(struct ao *ao, AudioDeviceID device);
  void ca_get_active_chmap(struct ao *ao, AudioDeviceID device, int channel_count,
                           struct mp_chmap *out_map);
-diff --git forkSrcPrefix/audio/out/ao_coreaudio_utils.c forkDstPrefix/audio/out/ao_coreaudio_utils.c
-index 8ff76a8..0b321c1 100644
---- forkSrcPrefix/audio/out/ao_coreaudio_utils.c
-+++ forkDstPrefix/audio/out/ao_coreaudio_utils.c
+diff --git a/audio/out/ao_coreaudio_utils.c b/audio/out/ao_coreaudio_utils.c
+index 8ff76a8025..0b321c1a28 100644
+--- a/audio/out/ao_coreaudio_utils.c
++++ b/audio/out/ao_coreaudio_utils.c
 @@ -28,14 +28,14 @@
  #include "audio/format.h"
  #include "osdep/mac/compat.h"
@@ -116,10 +107,10 @@ index 8ff76a8..0b321c1 100644
  bool ca_stream_supports_compressed(struct ao *ao, AudioStreamID stream)
  {
      AudioStreamRangedDescription *formats = NULL;
-diff --git forkSrcPrefix/audio/out/ao_coreaudio_utils.h forkDstPrefix/audio/out/ao_coreaudio_utils.h
-index 85f674b..6df8005 100644
---- forkSrcPrefix/audio/out/ao_coreaudio_utils.h
-+++ forkDstPrefix/audio/out/ao_coreaudio_utils.h
+diff --git a/audio/out/ao_coreaudio_utils.h b/audio/out/ao_coreaudio_utils.h
+index 85f674b7be..6df800562d 100644
+--- a/audio/out/ao_coreaudio_utils.h
++++ b/audio/out/ao_coreaudio_utils.h
 @@ -53,7 +53,7 @@ bool check_ca_st(struct ao *ao, int level, OSStatus code, const char *message);
      } while (0)
  
@@ -138,11 +129,11 @@ index 85f674b..6df8005 100644
  bool ca_stream_supports_compressed(struct ao *ao, AudioStreamID stream);
  OSStatus ca_lock_device(AudioDeviceID device, pid_t *pid);
  OSStatus ca_unlock_device(AudioDeviceID device, pid_t *pid);
-diff --git forkSrcPrefix/meson.build forkDstPrefix/meson.build
-index 42ece8e..f6f8e7f 100644
---- forkSrcPrefix/meson.build
-+++ forkDstPrefix/meson.build
-@@ -838,8 +838,8 @@ if features['audiounit'] or features['coreaudio'] or features['avfoundation']
+diff --git a/meson.build b/meson.build
+index 26eb1ed4b7..1abe20d56e 100644
+--- a/meson.build
++++ b/meson.build
+@@ -883,8 +883,8 @@ if features['audiounit'] or features['coreaudio'] or features['avfoundation']
                       'audio/out/ao_coreaudio_utils.c')
  endif
  

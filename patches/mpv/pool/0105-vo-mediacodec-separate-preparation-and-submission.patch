@@ -1,0 +1,183 @@
+Its vo_mediacodec.c side is folded into
+0100-vo-mediacodec-timed-surface-with-osd-plane, which carries that
+whole file.
+
+diff --git a/DOCS/man/vo.rst b/DOCS/man/vo.rst
+index 9e5e95009a..179193c0a4 100644
+--- a/DOCS/man/vo.rst
++++ b/DOCS/man/vo.rst
+@@ -691,8 +691,8 @@ Available video output drivers are:
+     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``
+     with per-frame presentation timestamps, and renders subtitles/OSD into a
+     second, transparent ``android.view.Surface``. Requires
+-    ``--wid=(intptr_t)(*android.view.Surface)`` and, for OSD/subtitles,
+-    ``--vo-mediacodec-osd-surface=(intptr_t)(*android.view.Surface)``.
++    ``--wid=(uintptr_t)(*android.view.Surface)`` and, for OSD/subtitles,
++    ``--vo-mediacodec-osd-surface=(uintptr_t)(*android.view.Surface)``.
+     Hardware sessions require ``--hwdec=mediacodec`` (not ``-copy``); software
+     frames are rejected, since copying them in would connect the Surface as a
+     CPU producer and prevent a GL VO from binding it later.
+@@ -761,7 +761,7 @@ Available video output drivers are:
+ ``mediacodec_embed`` (Android)
+     Renders ``IMGFMT_MEDIACODEC`` frames directly to an ``android.view.Surface``.
+     Requires ``--hwdec=mediacodec`` for hardware decoding, along with
+-    ``--vo=mediacodec_embed`` and ``--wid=(intptr_t)(*android.view.Surface)``.
++    ``--vo=mediacodec_embed`` and ``--wid=(uintptr_t)(*android.view.Surface)``.
+ 
+     Since this video output driver uses native decoding and rendering routines,
+     many of mpv's features (subtitle rendering, OSD/OSC, video filters, etc)
+diff --git a/video/out/android_common.c b/video/out/android_common.c
+index 6b9ef67db1..9db80ebca3 100644
+--- a/video/out/android_common.c
++++ b/video/out/android_common.c
+@@ -48,7 +48,7 @@ bool vo_android_init(struct vo *vo)
+         MP_FATAL(ctx, "Missing surface pointer\n");
+         goto fail;
+     }
+-    jobject surface = (jobject)(intptr_t)vo->opts->WinID;
++    jobject surface = (jobject)(uintptr_t)vo->opts->WinID;
+     ctx->native_window = ANativeWindow_fromSurface(env, surface);
+     if (!ctx->native_window) {
+         MP_FATAL(ctx, "Failed to create ANativeWindow\n");
+diff --git a/video/out/vo.c b/video/out/vo.c
+index f87704644d..4c8f86f734 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -921,6 +921,45 @@ static void wait_until(struct vo *vo, int64_t target)
+     mp_mutex_unlock(&in->lock);
+ }
+ 
++// Called locked. Preparation may start early without blocking the event loop
++// or committing the queued frame to draw/flip. Recheck after each wakeup.
++static bool prepare_queued_frame(struct vo *vo)
++{
++    struct vo_internal *in = vo->in;
++    if (!in->frame_queued || !vo->driver->prepare_frame)
++        return true;
++    struct vo_frame *frame = vo_frame_ref(in->frame_queued);
++    mp_mutex_unlock(&in->lock);
++    int64_t ready = vo->driver->prepare_frame(vo, frame);
++    mp_mutex_lock(&in->lock);
++    talloc_free(frame);
++    // Seek/reset may discard the queued frame while preparation is unlocked.
++    if (in->frame_queued && ready > mp_time_ns()) {
++        in->wakeup_pts = ready;
++        return false;
++    }
++    return true;
++}
++
++// Called locked. The VO's next wake, given the deadline preparation asked for.
++// A deadline that expired between prepare_queued_frame's own check and this
++// sample must not retire into an idle sleep: the frame it belongs to is still
++// queued, only render_frame can admit it, and wakeup_core wakes the playback
++// core rather than this thread -- which cannot hand over another frame while
++// frame_queued is occupied. The VO would sleep out the caller's fallback,
++// stop releasing decoder buffers, and come back only on an unrelated wakeup.
++static int64_t vo_wakeup_deadline(struct vo *vo, int64_t now, int64_t wait_until)
++{
++    struct vo_internal *in = vo->in;
++    if (!in->wakeup_pts)
++        return wait_until;
++    if (in->wakeup_pts > now)
++        return MPMIN(wait_until, in->wakeup_pts);
++    in->wakeup_pts = 0;
++    wakeup_core(vo);
++    return in->frame_queued ? now : wait_until;
++}
++
+ static bool render_frame(struct vo *vo)
+ {
+     struct vo_internal *in = vo->in;
+@@ -931,6 +970,9 @@ static bool render_frame(struct vo *vo)
+ 
+     mp_mutex_lock(&in->lock);
+ 
++    if (!prepare_queued_frame(vo))
++        goto done;
++
+     if (in->frame_queued) {
+         talloc_free(in->current_frame);
+         in->current_frame = in->frame_queued;
+@@ -956,7 +998,8 @@ static bool render_frame(struct vo *vo)
+     int64_t end_time = pts + duration;
+ 
+     // Time at which we should flip_page on the VO.
+-    int64_t target = frame->display_synced ? 0 : pts - in->flip_queue_offset;
++    int64_t target = frame->display_synced || vo->driver->prepare_frame
++                   ? 0 : pts - in->flip_queue_offset;
+ 
+     // "normal" strict drop threshold.
+     in->dropped_frame = duration >= 0 && end_time < now;
+@@ -995,6 +1038,11 @@ static bool render_frame(struct vo *vo)
+ 
+     if (in->dropped_frame) {
+         in->drop_count += 1;
++        if (vo->driver->prepare_frame) {
++            mp_mutex_unlock(&in->lock);
++            vo->driver->prepare_frame(vo, NULL);
++            mp_mutex_lock(&in->lock);
++        }
+         wakeup_core(vo);
+     } else {
+         in->rendering = true;
+@@ -1153,14 +1201,7 @@ static MP_THREAD_VOID vo_thread(void *ptr)
+         int64_t wakeup_core_after = 0;
+ 
+         mp_mutex_lock(&in->lock);
+-        if (in->wakeup_pts) {
+-            if (in->wakeup_pts > now) {
+-                wait_until = MPMIN(wait_until, in->wakeup_pts);
+-            } else {
+-                in->wakeup_pts = 0;
+-                wakeup_core(vo);
+-            }
+-        }
++        wait_until = vo_wakeup_deadline(vo, now, wait_until);
+         if (vo->want_redraw) {
+             in->want_redraw = true;
+             wakeup_core(vo);
+diff --git a/video/out/vo.h b/video/out/vo.h
+index f24918d460..980efc2b6a 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -394,6 +394,16 @@ struct vo_driver {
+     struct mp_image *(*get_image_ts)(struct vo *vo, int imgfmt, int w, int h,
+                                      int stride_align, int flags);
+ 
++    /*
++     * Optional asynchronous preparation before draw_frame. Return the earliest
++     * mp_time_ns() at which to draw/flip, or 0 for no delay. While waiting, the
++     * core retains the queued frame and services events normally. Called again
++     * after wakeups; implementations must not repeat preparation for the same
++     * frame. Redraws bypass this callback. A NULL frame cancels preparation
++     * when the core drops it; seek/reconfig cancellation uses VOCTRL_RESET.
++     */
++    int64_t (*prepare_frame)(struct vo *vo, struct vo_frame *frame);
++
+     /* Render the given frame. Note that this is also called when repeating
+      * or redrawing frames.
+      *
+diff --git a/video/out/vo_mediacodec_embed.c b/video/out/vo_mediacodec_embed.c
+index 985b52660f..f13bf19ef2 100644
+--- a/video/out/vo_mediacodec_embed.c
++++ b/video/out/vo_mediacodec_embed.c
+@@ -31,14 +31,16 @@ struct priv {
+ 
+ static AVBufferRef *create_mediacodec_device_ref(struct vo *vo)
+ {
++    if (vo->opts->WinID == 0 || vo->opts->WinID == -1)
++        return NULL;
++
+     AVBufferRef *device_ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_MEDIACODEC);
+     if (!device_ref)
+         return NULL;
+ 
+     AVHWDeviceContext *ctx = (void *)device_ref->data;
+     AVMediaCodecDeviceContext *hwctx = ctx->hwctx;
+-    mp_assert(vo->opts->WinID != 0 && vo->opts->WinID != -1);
+-    hwctx->surface = (void *)(intptr_t)(vo->opts->WinID);
++    hwctx->surface = (void *)(uintptr_t)vo->opts->WinID;
+ 
+     if (av_hwdevice_ctx_init(device_ref) < 0)
+         av_buffer_unref(&device_ref);

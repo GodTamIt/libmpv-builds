@@ -1,0 +1,78 @@
+# Patches applied on every platform, before series.<platform>, to the one
+# v0.42.0 pin all four groups build. Keep cross-platform fixes here instead of
+# repeating their pool entries in each platform series.
+0201-aspect-sub-video-rect-aspect-option.patch
+0027-ad-spdif-eac3-carrier-rate-from-codec-rate.patch
+0102-f-output-chain-wake-after-reset-harder.patch
+0034-player-drop-the-frame-held-for-the-old-ao-on-reload.patch
+0035-demux-dts-codec-profile-at-load.patch
+0208-demux-keep-the-first-new-packet-after-a-refresh-seek.patch
+# Codec profile at load and the pending-vid property, for the per-file decode
+# routing an embedder decides before the decoder exists.
+0204-demux-codec-profile-from-avcc-and-hvcc.patch
+0010-player-pending-vid-property.patch
+# GLES renderers (Android, Linux ARM boards, ANGLE). Desktop GL is untouched.
+0202-opengl-treat-gles-direct-rendering-as-slow.patch
+0203-vo-gpu-emulated-unorm16-on-gles-without-norm16.patch
+# The subtitle stack: libass threading and fast blur (both from the patched
+# libass every group builds), the faster draw_bmp blend, rendering outside the
+# OSD and dec_sub locks, and the shared ahead-of-time render pipeline
+# vo_mediacodec and vo_avfoundation present through.
+0205-sd-ass-render-threads.patch
+0206-sd-ass-fast-blur.patch
+0008-draw-bmp-fast-libass-blend.patch
+0009-sub-render-outside-the-osd-and-dec-sub-locks.patch
+0011-sub-render-horizon-for-vo-prefetch.patch
+0012-ass-mp-fresh-atlas-when-the-cached-one-is-shared.patch
+0013-sd-ass-isolate-event-prefetch-renderer.patch
+0014-ass-mp-compact-high-overdraw-atlases.patch
+0031-vo-osd-ahead-shared-subtitle-render-pipeline.patch
+0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
+# deinterlace=ivtc and the ivtc-active property (needs the fieldmatch and
+# decimate filters every group's FFmpeg enables).
+0207-f-auto-filters-inverse-telecine-deinterlace-mode.patch
+# FFmpeg's log lines reach the instance whose thread logged them, with
+# several instances alive at once.
+0209-av-log-route-ffmpeg-lines-to-their-own-instance.patch
+# Fewer player wakeups during playback: the cache and OSD refreshes done on
+# playback's own wakeups instead of timers of their own (--coalesce-updates,
+# off by default).
+0212-player-periodic-refreshes-on-playbacks-own-wakeups.patch
+# --demuxer-hysteresis-secs also spares the demuxer thread its per-packet
+# wakeup while the hysteresis holds (no change at the default 0).
+0213-demux-let-the-hysteresis-keep-the-demuxer-thread-asleep.patch
+# A libass frame that only moves or recolors the previous frame's bitmaps
+# keeps its packed atlas (and atlas_id), and new atlases come from a small
+# pool of free ones (--sub-ass-atlas-reuse, --sub-ass-atlas-pool).
+0215-sub-keep-the-ass-atlas-when-only-positions-or-colors-change.patch
+# Startup: a hardware decoder is not opened twice for a file's first H.264
+# packet (demux_mkv's first_packet), and an FFmpeg log line that no instance
+# takes (libavformat logs every sample of an MP4's index) is turned away
+# before the callback's lock.
+0232-vd-lavc-no-first-packet-probe-with-a-hardware-decoder.patch
+0233-av-log-turn-a-line-nobody-takes-away-before-the-lock.patch
+# mp_ass_packer gives every libass bitmap an id for its pixels
+# (sub_bitmap.libass.pixels_id), stable while the bitmap stays in the frames'
+# image lists: a consumer that kept what it drew of a part can tell that the
+# part is the same without comparing pixels. Nothing reads it but
+# vo_avfoundation (apple 0048).
+0234-sub-give-libass-bitmaps-an-id-for-their-pixels.patch
+# Opening a file over HTTP: Matroska Tags stored after the clusters (where
+# mkvmerge puts them) wait for the Cues instead of costing two connections
+# before the first packet (--demuxer-mkv-defer-tags), and the stream keeps its
+# connection across the seeks of an open (FFmpeg patches 0080 and 0081).
+0240-demux-mkv-let-trailing-tags-wait-for-the-cues.patch
+0241-stream-lavf-keep-the-http-connection-across-seeks.patch
+# demuxer-cache-state carries raw-input-bytes, the bytes read since the file
+# was opened, which also advances while a low level seek blocks the demuxer (a
+# Matroska file without Cues read up to a resume point): a client can tell a
+# long seek that is still reading from one that stopped (plezy#3128).
+0244-demux-publish-the-bytes-a-low-level-seek-reads.patch
+# The core thread stops the audio device listener before it exits, so
+# mpv_terminate_destroy() does not call into WASAPI's MMDevAPI.dll after COM
+# unloaded it with the core thread's apartment.
+0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
+# --sub-fallback-font sets libass's default family apart from --sub-font, so
+# a player keeps its bundled wide-coverage fonts behind a font the user picks
+# (plezy#95).
+0246-sub-add-sub-fallback-font.patch

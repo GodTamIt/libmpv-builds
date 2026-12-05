@@ -1,0 +1,3 @@
+# Ours: a main thread waiting inside libmpv runs vo_avfoundation's work itself,
+# for hosts (Flutter) that call libmpv from the main thread.
+9001-apple-main-thread-waiting-in-libmpv-runs-vo-work.patch

@@ -95,7 +95,10 @@ def format_release(release):
 
 
 def git(*args, cwd=ROOT):
-    return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
+    # A fetch can leave maintenance running in the background, still writing into a
+    # checkout after it has been renamed out of its temporary directory.
+    return subprocess.check_output(["git", "-c", "maintenance.auto=false", "-C", str(cwd), *args],
+                                   text=True).strip()
 
 
 def remote_tags(repo, *patterns):

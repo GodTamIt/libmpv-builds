@@ -60,7 +60,7 @@ build_freetype() {
         "-DCMAKE_C_COMPILER=$CC" "-DCMAKE_AR=$AR" "-DCMAKE_RANLIB=$RANLIB" \
         "-DCMAKE_C_FLAGS=${cflags[*]}" "-DCMAKE_EXE_LINKER_FLAGS=${ldflags[*]}" \
         -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON \
-        -DFT_DISABLE_PNG=ON -DFT_DISABLE_BROTLI=ON "${freetype_toolchain[@]}"
+        -DFT_DISABLE_PNG=ON -DFT_DISABLE_BROTLI=ON -DFT_DISABLE_HVF=ON "${freetype_toolchain[@]}"
     if ! grep -Fxq "prefix=$PREFIX" "$build_dir/freetype2.pc" ||
         ! grep -Fxq "libdir=\${prefix}/lib" "$build_dir/freetype2.pc"; then
         build_error 'FreeType pkg-config paths do not match the install prefix and libdir'

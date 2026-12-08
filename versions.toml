@@ -34,9 +34,9 @@ mode = "auto"
 repo = "https://github.com/freetype/freetype.git"
 tag_prefix = "VER-"
 tag_separator = "-"
-tag = "VER-2-14-3"
-version = "2.14.3"
-commit = "0a0221a1347e2f1e07c395263540026e9a0aa7c7"
+tag = "VER-2-15-0"
+version = "2.15.0"
+commit = "37515cf56ba3349656049edbed89ffc6f6466f2d"
 mode = "auto"
 
 [harfbuzz]

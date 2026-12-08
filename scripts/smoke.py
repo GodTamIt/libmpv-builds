@@ -4,6 +4,7 @@
 import argparse
 import base64
 import ctypes as C
+import faulthandler
 import locale
 import os
 import platform
@@ -292,7 +293,10 @@ def make_fixtures(directory):
         "ACgAABwACIFgAAAAYAAAAAAAAAEgAyEjAMABqhGQbAAAACgAAAgACdcBYAAAAHAAAAAAAA"
         "ABIAMhIwD6AaoxgGwAAAAoAAAIAAk5A="
     ))
-    return audio, video
+    # An 8x8 grey JPEG XL still, which only the SDK's libjxl decodes.
+    still = directory / "still.jxl"
+    still.write_bytes(base64.b64decode("/wpBQEBxIQgAAQA8AEsYixWAXdb/AChSnpoAAA=="))
+    return audio, video, still
 
 
 def play_fixture(lib, handle, path, property_name, expected, url=None):
@@ -354,7 +358,7 @@ def check_native(path):
         function.argtypes = args
 
     with tempfile.TemporaryDirectory(prefix="libmpv-smoke.") as directory:
-        audio, video = make_fixtures(Path(directory).resolve())
+        audio, video, still = make_fixtures(Path(directory).resolve())
         handle = lib.mpv_create()
         if not handle:
             raise SmokeError("mpv_create returned NULL")
@@ -380,6 +384,8 @@ def check_native(path):
             # file stream doesn't: a libmpv linked wrong can fail only there.
             play_fixture(lib, handle, video, b"video-params/w", 32, url=f"lavf://file:{video}")
             print("  (through FFmpeg's I/O)")
+            # A still shows for image-display-duration (a second), then ends.
+            play_fixture(lib, handle, still, b"video-params/w", 8)
         finally:
             lib.mpv_terminate_destroy(handle)
 
@@ -395,6 +401,9 @@ def is_native(system, arch):
 
 
 def main():
+    # A crash inside libmpv says which check it was in.
+    faulthandler.enable()
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=sorted(TARGETS))
     parser.add_argument("--out", type=Path, default=Path("out"), help="output root (default: out)")

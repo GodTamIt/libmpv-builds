@@ -1,6 +1,6 @@
 # libmpv SDK builds
 
-Shared libmpv for Android, iOS, and Flutter desktop. FFmpeg is linked into libmpv from the static LGPL SDK that [ffmpeg-builds](https://github.com/GodTamIt/ffmpeg-builds) releases as `sdk-<version>-r<n>`, built for playback rather than the server's encoders. You don't need to ship a second set of FFmpeg libraries.
+Shared libmpv for Android, iOS, and Flutter desktop. FFmpeg is linked into libmpv from the static LGPL SDK that [ffmpeg-builds](https://github.com/GodTamIt/ffmpeg-builds) releases as `sdk-<version>-r<n>`, built for playback rather than the server's encoders. You don't need to ship a second set of FFmpeg libraries. The SDK's libjxl makes JPEG XL one of the stills it decodes, beside HEIF, AVIF and TIFF; the software render API (`MPV_RENDER_API_TYPE_SW`) turns one into RGBA without a GPU.
 
 ## Use a release
 

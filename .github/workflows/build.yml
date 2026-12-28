@@ -72,7 +72,7 @@ jobs:
             group: windows-x86_64
             targets: windows-x86_64
             msystem: UCRT64
-            toolchain: gcc:p binutils:p nasm:p llvm-tools:p lld:p
+            toolchain: gcc:p libatomic:p binutils:p nasm:p llvm-tools:p lld:p
           - runner: windows-11-arm
             group: windows-arm64
             targets: windows-arm64

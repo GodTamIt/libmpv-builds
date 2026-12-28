@@ -146,15 +146,10 @@ def sdk_release(tag):
     return tuple(int(part or "0") for part in match.groups()) if match else None
 
 
-def sdk_name(release):
-    return f"{format_release(release[:3])}-r{release[3]}"
-
-
 def load_sdk(path=SDK_LOCK):
     sdk = tomllib.loads(path.read_text(encoding="utf-8"))
     tag = sdk.get("tag", "")
-    release = sdk_release(tag)
-    if not release or format_release(release[:3]) != sdk.get("version") or release[3] != sdk.get("revision"):
+    if not sdk_release(tag) or tag != f"sdk-{sdk.get('version')}-r{sdk.get('revision')}":
         raise ValueError(f"{path.name}: tag {tag!r} doesn't match its version and revision")
     if not SHA.fullmatch(sdk.get("commit", "")):
         raise ValueError(f"{path.name}: invalid FFmpeg commit")
@@ -189,7 +184,8 @@ def sdk_candidates(sdk):
         if same_line in best:
             release, tag, commit = best[same_line]
             found.append({"name": "ffmpeg-sdk", "mode": "auto" if same_line else "review",
-                          "from": sdk_name(current), "to": sdk_name(release), "tag": tag, "commit": commit})
+                          "from": sdk["tag"].removeprefix("sdk-"), "to": tag.removeprefix("sdk-"),
+                          "tag": tag, "commit": commit})
     return found
 
 

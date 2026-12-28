@@ -131,6 +131,9 @@ class SdkTests(unittest.TestCase):
         sdk = versions.load_sdk()
         self.assertIn("android-arm64-v8a", sdk["targets"])
 
+    def test_loads_a_release_without_a_patch_number(self):
+        self.assertEqual(self.load(sdk_manifest("sdk-9.1-r1"))["version"], "9.1")
+
     def test_rejects_a_tag_that_isnt_its_version_or_an_archive_elsewhere(self):
         for text in (sdk_manifest().replace("revision = 2", "revision = 3"),
                      sdk_manifest().replace(versions.SDK_RELEASES, "https://example.com"),
@@ -142,13 +145,13 @@ class SdkTests(unittest.TestCase):
     def test_candidates_keep_revisions_and_patches_automatic_and_other_lines_in_review(self):
         sdk = self.load(sdk_manifest())
         tags = {"sdk-9.0.3-r1": "1" * 40, "sdk-9.0.3-r3": "2" * 40, "sdk-9.0.4-r1": "3" * 40,
-                "sdk-9.1.0-r1": "4" * 40, "sdk-9.1.0-r2": "5" * 40, "sdk-9.2.0-rc1": "6" * 40}
+                "sdk-9.1-r1": "4" * 40, "sdk-9.1-r2": "5" * 40, "sdk-9.2.0-rc1": "6" * 40}
         with patch.object(versions, "remote_tags", return_value=tags):
             self.assertCountEqual(versions.sdk_candidates(sdk), [
                 {"name": "ffmpeg-sdk", "mode": "auto", "from": "9.0.3-r2", "to": "9.0.4-r1",
                  "tag": "sdk-9.0.4-r1", "commit": "3" * 40},
-                {"name": "ffmpeg-sdk", "mode": "review", "from": "9.0.3-r2", "to": "9.1.0-r2",
-                 "tag": "sdk-9.1.0-r2", "commit": "5" * 40},
+                {"name": "ffmpeg-sdk", "mode": "review", "from": "9.0.3-r2", "to": "9.1-r2",
+                 "tag": "sdk-9.1-r2", "commit": "5" * 40},
             ])
 
     def test_apply_takes_the_release_manifest_only_when_its_sums_match(self):
